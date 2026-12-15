@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowRightLeft,
   BarChart3,
   ExternalLink,
   Flame,
@@ -21,13 +22,24 @@ import { ClientsView, type ClientFilterType } from './views/ClientsView';
 import { DashboardView } from './views/DashboardView';
 import { FirewallView } from './views/FirewallView';
 import { NetworkSettingsView } from './views/NetworkSettingsView';
+import { PortForwardingView } from './views/PortForwardingView';
 import { SystemView } from './views/SystemView';
 import { TopologyView } from './views/TopologyView';
 import { TrafficView } from './views/TrafficView';
 import { VpnView } from './views/VpnView';
 import { WifiView } from './views/WifiView';
 
-type TabId = 'dashboard' | 'traffic' | 'topology' | 'clients' | 'wifi' | 'network' | 'firewall' | 'vpn' | 'system';
+type TabId =
+  | 'dashboard'
+  | 'traffic'
+  | 'topology'
+  | 'clients'
+  | 'wifi'
+  | 'network'
+  | 'port_forwarding'
+  | 'firewall'
+  | 'vpn'
+  | 'system';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'dashboard', label: 'Overzicht', icon: Activity },
@@ -36,7 +48,8 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'clients', label: 'Apparaten', icon: Laptop },
   { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
   { id: 'network', label: 'LAN & DHCP', icon: Server },
-  { id: 'firewall', label: 'Firewall & Poorten', icon: Flame },
+  { id: 'port_forwarding', label: 'Port Forwarding', icon: ArrowRightLeft },
+  { id: 'firewall', label: 'Firewall', icon: Flame },
   { id: 'vpn', label: 'VPN', icon: Shield },
   { id: 'system', label: 'Systeem', icon: Settings2 },
 ];
@@ -421,8 +434,8 @@ export default function App() {
                 }
               />
             )}
-            {tab === 'firewall' && (
-              <FirewallView
+            {tab === 'port_forwarding' && (
+              <PortForwardingView
                 snapshot={snapshot}
                 busyKey={busyKey}
                 onAddPortForward={(payload) =>
@@ -434,6 +447,17 @@ export default function App() {
                 onDeletePortForward={(index) =>
                   runAction(`pf-del-${index}`, () => api.deletePortForward(index))
                 }
+                onToggleMaster={(enabled) =>
+                  runAction('security', () =>
+                    api.saveSecurity({ ...snapshot.settings.security, port_forwarding_enabled: enabled })
+                  )
+                }
+              />
+            )}
+            {tab === 'firewall' && (
+              <FirewallView
+                snapshot={snapshot}
+                busyKey={busyKey}
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
                 }

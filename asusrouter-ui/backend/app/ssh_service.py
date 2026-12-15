@@ -60,7 +60,7 @@ from .models import (
 
 
 MAC_REGEX = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
-PORT_SPEC_REGEX = re.compile(r"^\d{1,5}(:\d{1,5})?$")
+PORT_SPEC_REGEX = re.compile(r"^\d{1,5}(?:[:\-]\d{1,5})?(?:,\d{1,5}(?:[:\-]\d{1,5})?)*$")
 ALLOWED_SERVICES = {"wireless", "firewall", "httpd", "dnsmasq", "wan"}
 KNOWN_HOST_PATH = Path("/data/ssh_known_host.pub")
 
@@ -277,6 +277,7 @@ class SshService:
             "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable "
             "switch_wantag switch_wan0tagid switch_wan0prio switch_wan1tagid switch_wan1prio "
             "switch_wan2tagid switch_stb_x wan_proto wan0_proto wan_pppoe_username wan0_pppoe_username "
+            "wan0_ipaddr wan_ipaddr wan0_realip_ip wan0_gateway wan_gateway wan0_dns wan_dns wan0_ifname wan_ifname "
             "mr_enable_x emf_enable; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
             "echo '===VLAN_NVRAM==='; nvram show 2>/dev/null | grep -E '^(vlan_rl|sdn_rl|subnet_rl)=' | head -n 10 || true; "
@@ -391,6 +392,33 @@ class SshService:
         )
         wifi_standards = self._parse_wifi_tech(sections.get("WIFITECH", []))
         bwdpi_traffic = self._parse_bwdpi(sections.get("BWDPI", []))
+
+        # Extract reliable WAN IP, Gateway, DNS & Proto from NVRAM + Linux routing/addr
+        wan_ip = next(
+            (nv.get(k, "") for k in ("wan0_realip_ip", "wan0_ipaddr", "wan_ipaddr") if nv.get(k) and nv.get(k) != "0.0.0.0"),
+            "",
+        )
+        wan_gw = next(
+            (nv.get(k, "") for k in ("wan0_gateway", "wan_gateway") if nv.get(k) and nv.get(k) != "0.0.0.0"),
+            "",
+        )
+        wan_ifname = nv.get("wan0_ifname") or nv.get("wan_ifname") or ""
+        for r in settings.routes:
+            if r.destination == "default" and r.gateway:
+                if not wan_gw:
+                    wan_gw = r.gateway
+                if not wan_ifname and r.dev:
+                    wan_ifname = r.dev
+        if not wan_ip and wan_ifname:
+            for line in sections.get("ADDR4", []):
+                m_addr = re.search(rf"\b{re.escape(wan_ifname)}\s+inet\s+([0-9.]+)", line)
+                if m_addr:
+                    wan_ip = m_addr.group(1)
+                    break
+        wan_dns_raw = nv.get("wan0_dns") or nv.get("wan_dns") or ""
+        wan_dns = [d.strip() for d in wan_dns_raw.split() if d.strip() and d.strip() != "0.0.0.0"]
+        wan_proto = (nv.get("wan0_proto") or nv.get("wan_proto") or "").upper()
+
         return {
             "entware": entware,
             "extendno": extendno,
@@ -406,6 +434,12 @@ class SshService:
             "aiprotection": aiprotection,
             "wifi_standards": wifi_standards,
             "bwdpi_traffic": bwdpi_traffic,
+            "wan_fallback": {
+                "ip": wan_ip,
+                "gateway": wan_gw,
+                "dns": wan_dns,
+                "proto": wan_proto,
+            },
             **temps,
         }
 
@@ -886,13 +920,15 @@ class SshService:
         )
 
     async def add_port_forward(self, req: PortForwardAddRequest) -> None:
-        if not PORT_SPEC_REGEX.match(req.external_port.strip()) or not PORT_SPEC_REGEX.match(req.internal_port.strip()):
-            raise ValueError("Ongeldige poort (gebruik bijv. 80 of 8000:8010)")
+        ext_clean = req.external_port.strip()
+        int_clean = req.internal_port.strip() or ext_clean
+        if not PORT_SPEC_REGEX.match(ext_clean) or not PORT_SPEC_REGEX.match(int_clean):
+            raise ValueError("Ongeldige poort (gebruik bijv. 80, 80,443 of 8000:8010)")
         ip_clean = _validate_ip(req.internal_ip)
         name_clean = _clean_nvram_text(req.name, 32) or "Rule"
         current = await self._run_command("nvram get vts_rulelist 2>/dev/null")
         entries = [e for e in current.split("<") if e.strip()]
-        entries.append(f"{name_clean}>{req.external_port.strip()}>{ip_clean}>{req.internal_port.strip()}>{req.protocol}>")
+        entries.append(f"{name_clean}>{ext_clean}>{ip_clean}>{int_clean}>{req.protocol}>")
         new_val = "".join(f"<{e}" for e in entries)
         await self._nvram_apply({"vts_enable_x": "1", "vts_rulelist": new_val}, ["firewall"])
 
@@ -906,15 +942,17 @@ class SshService:
         await self._nvram_apply({"vts_rulelist": new_val}, ["firewall"])
 
     async def edit_port_forward(self, req: PortForwardEditRequest) -> None:
-        if not PORT_SPEC_REGEX.match(req.external_port.strip()) or not PORT_SPEC_REGEX.match(req.internal_port.strip()):
-            raise ValueError("Ongeldige poort (gebruik bijv. 80 of 8000:8010)")
+        ext_clean = req.external_port.strip()
+        int_clean = req.internal_port.strip() or ext_clean
+        if not PORT_SPEC_REGEX.match(ext_clean) or not PORT_SPEC_REGEX.match(int_clean):
+            raise ValueError("Ongeldige poort (gebruik bijv. 80, 80,443 of 8000:8010)")
         ip_clean = _validate_ip(req.internal_ip)
         name_clean = _clean_nvram_text(req.name, 32) or "Rule"
         current = await self._run_command("nvram get vts_rulelist 2>/dev/null")
         entries = [e for e in current.split("<") if e.strip()]
         if req.index < 0 or req.index >= len(entries):
             raise ValueError("Port-forwarding regel niet gevonden")
-        entries[req.index] = f"{name_clean}>{req.external_port.strip()}>{ip_clean}>{req.internal_port.strip()}>{req.protocol}>"
+        entries[req.index] = f"{name_clean}>{ext_clean}>{ip_clean}>{int_clean}>{req.protocol}>"
         new_val = "".join(f"<{e}" for e in entries)
         await self._nvram_apply({"vts_enable_x": "1", "vts_rulelist": new_val}, ["firewall"])
 

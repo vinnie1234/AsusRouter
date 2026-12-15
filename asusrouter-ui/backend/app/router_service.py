@@ -443,8 +443,20 @@ class RouterService:
         temp_2g = _to_float(_get(temp_data, "2ghz", "2g"), None) if _get(temp_data, "2ghz", "2g") is not None else ssh_extras.get("temp_2g")
         temp_5g = _to_float(_get(temp_data, "5ghz", "5g"), None) if _get(temp_data, "5ghz", "5g") is not None else ssh_extras.get("temp_5g")
 
-        # WAN & Speeds
+        # WAN & Speeds (merge reliable SSH NVRAM / routing values if HTTP API returns blank)
         wan_info = self._extract_wan_info(wan_data, net_data)
+        wan_fb = ssh_extras.get("wan_fallback") or {}
+        if wan_info.ip in ("—", "", "0.0.0.0", "None") and wan_fb.get("ip"):
+            wan_info.ip = wan_fb["ip"]
+        if wan_info.gateway in ("—", "", "0.0.0.0", "None") and wan_fb.get("gateway"):
+            wan_info.gateway = wan_fb["gateway"]
+        if not wan_info.dns and wan_fb.get("dns"):
+            wan_info.dns = wan_fb["dns"]
+        if (not wan_info.connection_type or wan_info.connection_type == "DHCP") and wan_fb.get("proto"):
+            wan_info.connection_type = wan_fb["proto"]
+        if _is_valid_ipv4(wan_info.ip) or _is_valid_ipv4(wan_info.gateway):
+            wan_info.connected = True
+
         wan_info.latency_ms = wan_ms
         wan_info.gateway_ms = gw_ms
         wan_info.google_ms = google_ms
