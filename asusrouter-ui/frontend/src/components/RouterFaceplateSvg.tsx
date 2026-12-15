@@ -14,10 +14,10 @@ export function RouterFaceplateSvg({
 
   const slots: SwitchPortInfo[] =
     ethPorts.length > 0
-      ? ethPorts.slice(0, 9)
+      ? ethPorts
       : [
           { id: 'wan', label: 'WAN', kind: 'wan', up: true, speed_mbps: 1000, duplex: 'Full' },
-          ...Array.from({ length: 8 }, (_, i) => ({
+          ...Array.from({ length: 4 }, (_, i) => ({
             id: `lan_${i + 1}`,
             label: `LAN ${i + 1}`,
             kind: 'lan' as const,

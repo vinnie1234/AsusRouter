@@ -13,7 +13,7 @@ class AppConfig(BaseModel):
     router_host: str = Field(default="192.168.1.1")
     router_username: str = Field(default="admin")
     router_password: str = Field(default="")
-    router_model: str = Field(default="RT-AX88U")
+    router_model: str = Field(default="AUTO")
     use_ssl: bool = Field(default=True)
     router_port: int = Field(default=8443)
     poll_interval_seconds: int = Field(default=2, ge=1, le=60)

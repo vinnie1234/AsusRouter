@@ -134,7 +134,7 @@ export default function App() {
         </div>
         <h1 className="mt-4 text-lg font-semibold text-white">ASUS Router Studio</h1>
         <p className="mt-1 text-xs text-slate-400">
-          {loadError ? `Fout: ${loadError}` : 'Live stream verbinden met RT-AX88U...'}
+          {loadError ? `Fout: ${loadError}` : 'Live stream verbinden met ASUS router...'}
         </p>
         {loadError && (
           <button
@@ -314,7 +314,7 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
                 <span>
                   <strong>Preview / Demo-modus:</strong>{' '}
-                  {snapshot.connection.demo_reason || 'Gesimuleerde RT-AX88U gegevens.'}
+                  {snapshot.connection.demo_reason || 'Gesimuleerde ASUS Merlin gegevens.'}
                 </span>
                 <button
                   type="button"

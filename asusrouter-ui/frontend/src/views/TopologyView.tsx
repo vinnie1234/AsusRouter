@@ -47,7 +47,7 @@ export function TopologyView({ snapshot }: { snapshot: RouterSnapshot }) {
             <div className="h-6 w-px bg-sky-400/70" />
           </div>
 
-          {/* Main RT-AX88U Router */}
+          {/* Main Router */}
           <div className="w-full max-w-md rounded-2xl border border-sky-500/40 bg-gradient-to-b from-sky-500/15 to-slate-900/90 p-5 text-center shadow-lg">
             <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400">
               <Router className="h-6 w-6" />

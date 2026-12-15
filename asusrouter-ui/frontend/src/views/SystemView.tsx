@@ -338,7 +338,7 @@ export function SystemView({
               className="cursor-pointer inline-flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
             >
               <AlertTriangle className="h-4 w-4" />
-              RT-AX88U Opnieuw Opstarten
+              {system.model} Opnieuw Opstarten
             </button>
 
             <button
@@ -491,7 +491,7 @@ export function SystemView({
         </div>
         <ol className="list-inside list-decimal space-y-1.5 text-xs text-slate-400">
           <li>
-            Ga op je RT-AX88U naar <strong className="text-slate-200">Administration → System → SSH Daemon</strong>.
+            Ga op je {system.model || 'ASUS router'} naar <strong className="text-slate-200">Administration → System → SSH Daemon</strong>.
           </li>
           <li>
             Zet <strong className="text-emerald-300">Enable SSH</strong> op <code className="text-sky-300">LAN only</code> (nooit WAN!) en vul je SSH-poort (bijv. <code className="text-sky-300">51111</code>) in.
@@ -515,7 +515,7 @@ export function SystemView({
                 <h3 className="text-base font-bold text-white">Router opnieuw opstarten?</h3>
               </div>
               <p className="mt-2 text-xs text-slate-400">
-                De Wi-Fi en internetverbinding vallen ongeveer 90 seconden weg terwijl je RT-AX88U opnieuw opstart.
+                De Wi-Fi en internetverbinding vallen ongeveer 90 seconden weg terwijl je {system.model || 'router'} opnieuw opstart.
               </p>
               <div className="mt-5 flex gap-2">
                 <button

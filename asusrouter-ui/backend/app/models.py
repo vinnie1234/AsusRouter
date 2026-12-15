@@ -164,8 +164,8 @@ class AiProtectionInfo(BaseModel):
 
 
 class SystemMetrics(BaseModel):
-    model: str = "RT-AX88U"
-    hostname: str = "RT-AX88U"
+    model: str = "ASUS Merlin"
+    hostname: str = "ASUS-Router"
     firmware: str = "—"
     merlin_build: str = "—"
     uptime_seconds: int = 0
@@ -357,7 +357,7 @@ class SecuritySettings(BaseModel):
 
 
 class SystemConfigSettings(BaseModel):
-    hostname: str = "RT-AX88U"
+    hostname: str = "ASUS-Router"
     ntp_server: str = "pool.ntp.org"
     reboot_schedule_enabled: bool = False
     smart_connect: bool = False
@@ -423,13 +423,13 @@ class RouterSettingsBundle(BaseModel):
 
 
 class FirmwareStatus(BaseModel):
-    model: str = "RT-AX88U"
+    model: str = "ASUS Merlin"
     current_version: str = "—"
     is_merlin: bool = True
     latest_version: str | None = None
     update_available: bool = False
-    release_url: str = "https://www.asuswrt-merlin.net/download"
-    download_url: str = "https://sourceforge.net/projects/asuswrt-merlin/files/RT-AX88U/Release/"
+    release_url: str = "https://www.asuswrt-merlin.net/changelog-388"
+    download_url: str = "https://www.asuswrt-merlin.net/download"
     release_notes: str | None = None
     web_upgrade_url: str = "https://192.168.1.1:8443/Advanced_FirmwareUpgrade_Content.asp"
     checked_at: str | None = None

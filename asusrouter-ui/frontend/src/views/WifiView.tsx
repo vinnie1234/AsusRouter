@@ -270,7 +270,7 @@ export function WifiView({
 
         {!sshReady && (
           <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-            Zet LAN-only SSH aan in App-configuratie om de RT-AX88U radio&apos;s buurnetwerken te laten scannen.
+            Zet LAN-only SSH aan in App-configuratie om de router radio&apos;s buurnetwerken te laten scannen.
           </div>
         )}
 

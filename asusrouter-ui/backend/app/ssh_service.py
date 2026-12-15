@@ -235,29 +235,39 @@ class SshService:
             return SshStatus(enabled=False, connected=False), {}
 
         cmd = (
+            "WL_IFACES=''; "
+            "for idx in 0 1 2 3; do "
+            "i=$(nvram get wl${idx}_ifname 2>/dev/null); "
+            "[ -n \"$i\" ] && [ -d \"/sys/class/net/$i\" ] && case \" $WL_IFACES \" in *\" $i \"*) ;; *) WL_IFACES=\"$WL_IFACES $i\" ;; esac; "
+            "done; "
+            "[ -z \"$WL_IFACES\" ] && for i in eth5 eth6 eth7 eth8 eth9 eth10 wl0 wl1 wl2; do "
+            "[ -d \"/sys/class/net/$i\" ] && wl -i \"$i\" status >/dev/null 2>&1 && WL_IFACES=\"$WL_IFACES $i\"; "
+            "done; "
             "echo '===ENTWARE==='; [ -d /opt/bin ] && echo 1 || echo 0; "
             "echo '===EXTENDNO==='; nvram get extendno 2>/dev/null; "
             "echo '===VPNDIR==='; cat /jffs/openvpn/vpndirector_rulelist 2>/dev/null || nvram get vpndirector_rulelist 2>/dev/null; "
-            "echo '===TEMPS==='; "
-            "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null; "
-            "wl -i eth6 phy_tempsense 2>/dev/null; "
-            "wl -i eth7 phy_tempsense 2>/dev/null; "
+            "echo '===CPU_TEMP==='; (cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /proc/dmu/temperature 2>/dev/null) | head -n 1 || true; "
             "echo '===KERNEL==='; "
             "cat /proc/loadavg 2>/dev/null; "
             "cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo ''; "
             "cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo ''; "
             "fc status 2>/dev/null | head -n 3 || true; "
-            "echo '===WL6==='; wl -i eth6 status 2>/dev/null || true; "
-            "echo '===WL7==='; wl -i eth7 status 2>/dev/null || true; "
+            "echo '===WLRADIOS==='; "
+            "for i in $WL_IFACES; do "
+            "echo \"---RADIO|$i|$(wl -i $i band 2>/dev/null || true)|TEMP=$(wl -i $i phy_tempsense 2>/dev/null || true)---\"; "
+            "wl -i $i status 2>/dev/null || true; done; "
             "echo '===PORTS==='; "
-            "for p in eth0 eth1 eth2 eth3 eth4 eth5 eth6 eth7; do "
+            "WAN_IF=$(nvram get wan0_ifname 2>/dev/null || nvram get wan_ifname 2>/dev/null); "
+            "[ -z \"$WAN_IF\" ] && WAN_IF=eth0; "
+            "echo \"WAN_IF=$WAN_IF\"; echo \"WL_IFACES=$WL_IFACES\"; "
+            "for p in eth0 eth1 eth2 eth3 eth4 eth5 eth6 eth7 eth8 eth9 eth10; do "
             "[ -d /sys/class/net/$p ] && echo \"$p|$(cat /sys/class/net/$p/carrier 2>/dev/null)|$(cat /sys/class/net/$p/speed 2>/dev/null)\"; done; "
             "echo '===AMTM==='; ls /jffs/addons/ 2>/dev/null || true; "
             "echo '===OPKG_COUNT==='; /opt/bin/opkg list-installed 2>/dev/null | wc -l || echo 0; "
             "echo '===OPKG==='; /opt/bin/opkg list-installed 2>/dev/null | head -n 25 || true; "
             "echo '===USB==='; cat /sys/bus/usb/devices/*/product 2>/dev/null || true; "
             "echo '===WIFITECH==='; "
-            "for i in eth6 eth7; do "
+            "for i in $WL_IFACES; do "
             "for m in $(wl -i $i assoclist 2>/dev/null | awk '{print $2}'); do "
             "info=$(wl -i $i sta_info $m 2>/dev/null); "
             "g='WiFi 4'; echo \"$info\" | grep -q 'HE' && g='WiFi 6'; "
@@ -269,7 +279,8 @@ class SshService:
             "\"SELECT app_name, cat_name, SUM(rx), SUM(tx), COUNT(*) FROM traffic GROUP BY app_name ORDER BY (SUM(rx)+SUM(tx)) DESC LIMIT 12;\" 2>/dev/null || true; "
             "fi; "
             "echo '===NVRAM==='; "
-            "for k in dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
+            "for k in productid model wl0_ifname wl1_ifname wl2_ifname wl3_ifname "
+            "dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
             "dhcp_dns1_x dhcp_dns2_x wan_dnsenable_x wan_dns1_x wan_dns2_x dnspriv_enable "
             "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
@@ -371,9 +382,10 @@ class SshService:
             nvram.get("vts_rulelist", ""),
             enabled=nvram.get("vts_enable_x", "1") == "1",
         )
-        temps = self._parse_temps(sections.get("TEMPS", []))
+        radios, radio_temps = self._parse_radios_dynamic(sections.get("WLRADIOS", []))
+        temps = self._parse_cpu_temp(sections.get("CPU_TEMP", []))
+        temps.update(radio_temps)
         load_avg, kernel_stats = self._parse_kernel(sections.get("KERNEL", []), nvram)
-        radios = self._parse_radios(sections.get("WL6", []), sections.get("WL7", []), temps)
         ssh_ports = self._parse_ports(sections.get("PORTS", []))
         addons_usb = self._parse_addons_usb(
             sections.get("AMTM", []),
@@ -419,9 +431,12 @@ class SshService:
         wan_dns = [d.strip() for d in wan_dns_raw.split() if d.strip() and d.strip() != "0.0.0.0"]
         wan_proto = (nvram.get("wan0_proto") or nvram.get("wan_proto") or "").upper()
 
+        productid = (nvram.get("productid") or nvram.get("model") or "").strip()
+
         return {
             "entware": entware,
             "extendno": extendno,
+            "productid": productid,
             "vpn_director_rules": rules,
             "settings": settings,
             "port_forwards": port_forwards,
@@ -522,15 +537,51 @@ class SshService:
         )
 
     @staticmethod
-    def _parse_radios(wl6: list[str], wl7: list[str], temps: dict) -> list[RadioStatus]:
+    def _band_from_hint(iface: str, band_hint: str, text: str) -> str:
+        low_b = (band_hint or "").lower()
+        low_t = (text or "").lower()
+        if "6g" in low_b or "6ghz" in low_t:
+            return "6GHz"
+        if low_b.startswith("a") or "5ghz" in low_t:
+            return "5GHz"
+        if low_b.startswith("b") or "2.4ghz" in low_t:
+            return "2.4GHz"
+        return "5GHz" if iface.endswith(("7", "8", "1")) else "2.4GHz"
+
+    @classmethod
+    def _parse_radios_dynamic(cls, lines: list[str]) -> tuple[list[RadioStatus], dict[str, float]]:
         radios: list[RadioStatus] = []
-        for band, iface, lines, t_key in (
-            ("2.4GHz", "eth6", wl6, "temp_2g"),
-            ("5GHz", "eth7", wl7, "temp_5g"),
-        ):
-            if not lines:
-                continue
-            text = "\n".join(lines)
+        temps: dict[str, float] = {}
+        blocks: list[tuple[str, str, str, list[str]]] = []
+        cur_iface, cur_band_hint, cur_temp_str = "", "", ""
+        cur_lines: list[str] = []
+
+        for line in lines:
+            if line.startswith("---RADIO|") and line.endswith("---"):
+                if cur_iface:
+                    blocks.append((cur_iface, cur_band_hint, cur_temp_str, cur_lines))
+                meta = line.strip("-").split("|")
+                cur_iface = meta[1] if len(meta) > 1 else ""
+                cur_band_hint = meta[2] if len(meta) > 2 else ""
+                cur_temp_str = meta[3].replace("TEMP=", "") if len(meta) > 3 else ""
+                cur_lines = []
+            else:
+                cur_lines.append(line)
+        if cur_iface:
+            blocks.append((cur_iface, cur_band_hint, cur_temp_str, cur_lines))
+
+        for iface, band_hint, temp_str, blk_lines in blocks:
+            text = "\n".join(blk_lines)
+            band = cls._band_from_hint(iface, band_hint, text)
+            temp_val: float | None = None
+            m_t = re.match(r"^(\d+)", temp_str.strip())
+            if m_t:
+                temp_val = round(int(m_t.group(1)) / 2.0 + 20.0, 1)
+                if band == "2.4GHz" and "temp_2g" not in temps:
+                    temps["temp_2g"] = temp_val
+                elif band == "5GHz" and "temp_5g" not in temps:
+                    temps["temp_5g"] = temp_val
+
             ssid_m = re.search(r'SSID:\s*"([^"]*)"', text)
             noise_m = re.search(r"noise:\s*(-?\d+)\s*dBm", text, re.IGNORECASE)
             ch_m = re.search(r"Chanspec:\s*[^\s]+\s+channel\s+(\d+)\s+(\d+)MHz", text, re.IGNORECASE)
@@ -551,28 +602,42 @@ class SshService:
                     channel=channel,
                     bandwidth_mhz=bw,
                     noise_dbm=int(noise_m.group(1)) if noise_m else None,
-                    temp_c=temps.get(t_key),
+                    temp_c=temp_val,
                 )
             )
-        return radios
+        return radios, temps
 
     @staticmethod
     def _parse_ports(lines: list[str]) -> list[SwitchPortInfo]:
+        wan_if = "eth0"
+        wl_set: set[str] = set()
+        for line in lines:
+            if line.startswith("WAN_IF="):
+                wan_if = line.split("=", 1)[1].strip() or "eth0"
+            elif line.startswith("WL_IFACES="):
+                wl_set = {x.strip() for x in line.split("=", 1)[1].split() if x.strip()}
+
         ports: list[SwitchPortInfo] = []
+        lan_idx = 0
         for line in lines:
             parts = line.split("|")
             if len(parts) != 3:
                 continue
             iface, carrier, speed_str = parts
-            if iface in ("eth6", "eth7"):
+            if iface in wl_set:
                 continue
             up = carrier == "1"
             try:
                 speed = int(speed_str) if up and speed_str else 0
             except ValueError:
                 speed = 1000 if up else 0
-            kind = "wan" if iface == "eth0" else "lan"
-            label = "WAN" if iface == "eth0" else f"Poort {iface}"
+            if iface == wan_if or (wan_if == "eth0" and iface == "eth0"):
+                kind = "wan"
+                label = "WAN"
+            else:
+                lan_idx += 1
+                kind = "lan"
+                label = f"LAN {lan_idx}"
             ports.append(SwitchPortInfo(id=iface, label=label, kind=kind, up=up, speed_mbps=speed))
         return ports
 
@@ -835,26 +900,17 @@ class SshService:
         return rules
 
     @staticmethod
-    def _parse_temps(lines: list[str]) -> dict:
+    def _parse_cpu_temp(lines: list[str]) -> dict[str, float]:
         result: dict[str, float] = {}
         if not lines:
             return result
-        try:
-            raw_cpu = float(lines[0])
-            result["temp_cpu"] = round(raw_cpu / 1000.0 if raw_cpu > 200 else raw_cpu, 1)
-        except (ValueError, IndexError):
-            pass
-
-        wl_vals: list[float] = []
-        for line in lines[1:]:
-            m = re.match(r"^(\d+)", line)
-            if m:
-                raw_wl = int(m.group(1))
-                wl_vals.append(round(raw_wl / 2.0 + 20.0, 1))
-        if len(wl_vals) >= 1:
-            result["temp_2g"] = wl_vals[0]
-        if len(wl_vals) >= 2:
-            result["temp_5g"] = wl_vals[1]
+        m = re.search(r"(\d+(?:\.\d+)?)", lines[0])
+        if m:
+            try:
+                raw_cpu = float(m.group(1))
+                result["temp_cpu"] = round(raw_cpu / 1000.0 if raw_cpu > 200 else raw_cpu, 1)
+            except ValueError:
+                pass
         return result
 
     async def _nvram_apply(self, pairs: dict[str, str], restart_services: list[str]) -> None:
@@ -970,10 +1026,14 @@ class SshService:
     async def update_wlan_config(
         self, wlan_id: str, ssid: str, password: str | None, hidden: bool, channel: int | None
     ) -> None:
-        # Map wlan_id (e.g. '2g_0', '5g_0', 'g_2g_1', 'wl0', 'wl1') to nvram prefix
+        # Map wlan_id (e.g. '2g_0', '5g_0', '6g_0', 'g_2g_1', 'wl0', 'wl1', 'wl2') to nvram prefix
         low = wlan_id.lower()
-        is_5g = "5" in low or "wl1" in low or "ac" in low or "ax5" in low
-        base = "wl1" if is_5g else "wl0"
+        if "6g" in low or "wl2" in low or "6ghz" in low:
+            base = "wl2"
+        elif "5" in low or "wl1" in low or "ac" in low or "ax5" in low:
+            base = "wl1"
+        else:
+            base = "wl0"
         m = re.search(r"(\d+)$", low)
         slot = int(m.group(1)) if m else 0
         prefix = f"{base}.{slot}" if ("g_" in low or slot > 0) else base
@@ -1040,7 +1100,7 @@ class SshService:
 
     async def update_system_config(self, req: SystemConfigUpdateRequest) -> None:
         pairs = {
-            "computer_name": _clean_nvram_text(req.hostname, 32) or "RT-AX88U",
+            "computer_name": _clean_nvram_text(req.hostname, 32) or "ASUS-Router",
             "ntp_server0": _clean_nvram_text(req.ntp_server, 64) or "pool.ntp.org",
             "reboot_schedule_enable": "1" if req.reboot_schedule_enabled else "0",
             "smart_connect_x": "1" if req.smart_connect else "0",
@@ -1073,8 +1133,12 @@ class SshService:
 
         cmd_parts = [
             "([ \"$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)\" = '0' ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null) || true",
-            f"echo '===WL6==='; wl -i eth6 sta_info {mac_up} 2>/dev/null || true",
-            f"echo '===WL7==='; wl -i eth7 sta_info {mac_up} 2>/dev/null || true",
+            (
+                "for idx in 0 1 2 3; do "
+                "i=$(nvram get wl${idx}_ifname 2>/dev/null); "
+                f"[ -n \"$i\" ] && {{ echo \"---STA|$i|$(wl -i $i band 2>/dev/null || true)---\"; wl -i $i sta_info {mac_up} 2>/dev/null || true; }}; "
+                "done"
+            ),
             f"echo '===LEASE==='; grep -i {shlex.quote(mac_up)} /var/lib/misc/dnsmasq.leases 2>/dev/null | head -n 1 || true",
         ]
         if ip_clean:
@@ -1141,12 +1205,22 @@ class SshService:
 
         wl_iface: str | None = None
         wl_lines: list[str] = []
-        if any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in sections.get("WL7", [])):
-            wl_iface = "eth7 (5 GHz)"
-            wl_lines = sections["WL7"]
-        elif any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in sections.get("WL6", [])):
-            wl_iface = "eth6 (2.4 GHz)"
-            wl_lines = sections["WL6"]
+        cur_if, cur_band_h = "", ""
+        sta_blocks: list[tuple[str, str, list[str]]] = []
+        for line in raw.splitlines():
+            if line.startswith("---STA|") and line.endswith("---"):
+                meta = line.strip("-").split("|")
+                cur_if = meta[1] if len(meta) > 1 else ""
+                cur_band_h = meta[2] if len(meta) > 2 else ""
+                sta_blocks.append((cur_if, cur_band_h, []))
+            elif sta_blocks and not line.startswith("==="):
+                sta_blocks[-1][2].append(line)
+        for iface_name, band_h, lines_blk in sta_blocks:
+            if any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in lines_blk):
+                band_lbl = self._band_from_hint(iface_name, band_h, "")
+                wl_iface = f"{iface_name} ({band_lbl})"
+                wl_lines = lines_blk
+                break
 
         wl_text = "\n".join(wl_lines)
         wifi_std: str | None = None
@@ -1274,29 +1348,44 @@ class SshService:
         if not self.config.ssh_enabled:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om de Wi-Fi buurtscan uit te voeren.")
         cmd = (
-            "wl -i eth6 scan >/dev/null 2>&1 || true; "
-            "wl -i eth7 scan >/dev/null 2>&1 || true; "
+            "WL_IFACES=''; "
+            "for idx in 0 1 2 3; do "
+            "i=$(nvram get wl${idx}_ifname 2>/dev/null); "
+            "[ -n \"$i\" ] && [ -d \"/sys/class/net/$i\" ] && case \" $WL_IFACES \" in *\" $i \"*) ;; *) WL_IFACES=\"$WL_IFACES $i\" ;; esac; "
+            "done; "
+            "[ -z \"$WL_IFACES\" ] && for i in eth5 eth6 eth7 eth8 eth9 eth10 wl0 wl1 wl2; do "
+            "[ -d \"/sys/class/net/$i\" ] && wl -i \"$i\" status >/dev/null 2>&1 && WL_IFACES=\"$WL_IFACES $i\"; "
+            "done; "
+            "for i in $WL_IFACES; do wl -i $i scan >/dev/null 2>&1 || true; done; "
             "sleep 3; "
-            "echo '===SCAN6==='; wl -i eth6 scanresults 2>/dev/null || true; "
-            "echo '===SCAN7==='; wl -i eth7 scanresults 2>/dev/null || true"
+            "for i in $WL_IFACES; do "
+            "echo \"===SCAN|$i|$(wl -i $i band 2>/dev/null || true)===\"; "
+            "wl -i $i scanresults 2>/dev/null || true; "
+            "done"
         )
-        raw = await self._run_command(cmd, timeout=12)
+        raw = await self._run_command(cmd, timeout=14)
         own_lower = {s.strip().lower() for s in (own_ssids or set()) if s and s.strip()}
 
         neighbors: list[WifiNeighborNetwork] = []
         seen_bssids: set[tuple[str, str]] = set()
-        sections = {"SCAN6": "", "SCAN7": ""}
-        current_key: str | None = None
+        scan_sections: list[tuple[str, str, str]] = []
+        cur_if, cur_bh, cur_buf = "", "", ""
         for line in raw.splitlines():
-            if line.strip() == "===SCAN6===":
-                current_key = "SCAN6"
-            elif line.strip() == "===SCAN7===":
-                current_key = "SCAN7"
-            elif current_key:
-                sections[current_key] += line + "\n"
+            if line.startswith("===SCAN|") and line.endswith("==="):
+                if cur_if:
+                    scan_sections.append((cur_if, cur_bh, cur_buf))
+                meta = line.strip("=").split("|")
+                cur_if = meta[1] if len(meta) > 1 else ""
+                cur_bh = meta[2] if len(meta) > 2 else ""
+                cur_buf = ""
+            elif cur_if:
+                cur_buf += line + "\n"
+        if cur_if:
+            scan_sections.append((cur_if, cur_bh, cur_buf))
 
-        for sec_key, band in (("SCAN6", "2.4GHz"), ("SCAN7", "5GHz")):
-            blocks = re.split(r"(?=^SSID:\s*)", sections[sec_key], flags=re.MULTILINE)
+        for iface_name, band_hint, text_blk in scan_sections:
+            band = self._band_from_hint(iface_name, band_hint, text_blk[:300])
+            blocks = re.split(r"(?=^SSID:\s*)", text_blk, flags=re.MULTILINE)
             for block in blocks:
                 if "BSSID:" not in block:
                     continue

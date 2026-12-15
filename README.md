@@ -1,6 +1,6 @@
 # ASUS Router Studio
 
-Een moderne **Ubiquiti UniFi-stijl** webinterface en Home Assistant App (Add-on) voor ASUS-routers met **ASUSWRT** of **Asuswrt-Merlin** (specifiek geoptimaliseerd voor de **RT-AX88U**).
+Een moderne **Ubiquiti UniFi-stijl** webinterface en Home Assistant App (Add-on) voor **alle ASUS-routers met Asuswrt-Merlin of ASUSWRT** (zoals de RT-AC86U, RT-AX86U/Pro, RT-AX88U/Pro, GT-AX6000, GT-AX11000, GT-AXE16000, RT-BE88U, GT-BE98 en ZenWiFi-modellen).
 
 Ontwikkeld voor directe weergave in Home Assistant via **Ingress** — live via WebSocket/SSE, zonder trage pagina-herlaadacties en zonder losse port-forwarding naar buiten.
 
@@ -15,8 +15,9 @@ Ontwikkeld voor directe weergave in Home Assistant via **Ingress** — live via 
 - **Netwerktopologie & AiMesh:** Visuele weergave van Internet → Hoofdrouter → AiMesh-nodes en verbonden bekabelde en draadloze apparaten.
 - **Live Apparaatbeheer & Sessie-inspectie:** Zoeken en filteren op band (`Bekabeld`, `5 GHz`, `2.4 GHz`, `Gasten`, `Geblokkeerd`), internetsnelheid per apparaat, hernoemen, internet pauzeren, Wake-on-LAN en een zijpaneel met live verbindingen (`conntrack` incl. hostnamen & dienstlabels) en verbindingsgeschiedenis.
 - **Nederlandse Provider Auto-Setup (Vrije Modemkeuze) & VLANs:** 1-klik configuratie voor Nederlandse providers (**KPN**, **KPN + TV Box**, **Odido**, **Ziggo**, **Delta Fiber**, **Caiway**, **XS4ALL**, **Freedom Internet**, **Youfone**, **Budget Thuis**, **Solcon**, **TriNed**, **Kliksafe**, **SKV Veendam**, **Online.nl**). Inclusief Linux bridges (`br0`, `br1`), 802.1Q VLAN-interfaces, actieve routingtabel en `/jffs/scripts/`-overzicht.
-- **Wi-Fi, VPN & Firewallbeheer:** Beheer van hoofd- en gastnetwerken (met directe Wi-Fi QR-code), OpenVPN & WireGuard clients/servers, Merlin VPN Director-regels, statische DHCP-reserveringen, Port Forwarding, DNS / DNS-over-TLS en firewall-instellingen.
-- **Firmware Update Checker & Systeembeheer:** Automatische versiecontrole tegen officiële Asuswrt-Merlin / ASUS releases, live `/tmp/syslog.log` viewer, AMTM/Entware-overzicht, service-herstarts en veilige link naar het originele upgradescherm.
+- **Wi-Fi Beheer & Buurtscan:** Beheer hoofd- en gastnetwerken (incl. Wi-Fi QR-code) en draai een **Wi-Fi buurtscan** (`2.4 GHz` / `5 GHz` / `6 GHz`) met kanaalbezetting en kanaaladvies.
+- **Losse Port Forwarding, Firewall & VPN pagina's:** Eigen **Port Forwarding**-pagina om regels toe te voegen, te bewerken en te verwijderen, losse **Firewall**-instellingen, plus OpenVPN & WireGuard clients/servers en Merlin VPN Director.
+- **Universele Firmware Update Checker & Systeembeheer:** Automatische modeldetectie (`AUTO`) die voor jouw specifieke router (bijv. RT-AX88U, RT-AX86U Pro, GT-AX6000, RT-BE88U, etc.) controleert op de nieuwste officiële Asuswrt-Merlin release, live `/tmp/syslog.log` viewer, AMTM/Entware-overzicht en `/jffs/scripts/`.
 - **Ingebouwde Demo-modus:** Direct klikbaar te testen zonder verbonden router.
 
 ---
@@ -80,8 +81,8 @@ Zo schakel je SSH veilig in zonder toegang vanaf internet:
 
 ## Ondersteunde hardware & firmware
 
-- **Primair getest:** ASUS **RT-AX88U** met **Asuswrt-Merlin (388.x)**
-- **Overige compatibiliteit:** Andere ASUSWRT / Asuswrt-Merlin routers via de `asusrouter`-integratie (kies eventueel `router_model: AUTO` in de configuratie).
+- **Alle Asuswrt-Merlin routers (`386.x`, `388.x` & `3006.102.x`):** Automatische detectie van model (`router_model: AUTO`), Wi-Fi radio's (`2.4 GHz`, `5 GHz`, `6 GHz`), switch-poorten (`WAN`, `LAN`, `USB`) en bijbehorende Merlin firmware-releases (o.a. RT-AC68U/86U/88U, RT-AX56U/58U/68U/86U/88U/Pro, GT-AX6000/11000/AXE16000, RT-BE86U/88U/96U, GT-BE98, ZenWiFi XT8/XT12).
+- **Stock ASUSWRT routers:** Basisstatistieken, netwerktopologie en apparatenbeheer via de `asusrouter`-integratie.
 
 ---
 

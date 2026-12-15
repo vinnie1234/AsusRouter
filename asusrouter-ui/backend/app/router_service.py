@@ -171,7 +171,7 @@ class RouterService:
             return "Handmatig overgeschakeld naar Demo-modus"
         if self.config.demo_mode:
             return "Demo-modus ingeschakeld in App-configuratie"
-        return "Vul je router-wachtwoord in bij App-configuratie voor live RT-AX88U data"
+        return "Vul je router-wachtwoord in bij App-configuratie voor live ASUS Merlin data"
 
     async def start(self) -> None:
         await self.refresh_once()
@@ -464,7 +464,9 @@ class RouterService:
         wan_info.packet_loss_pct = loss_pct
 
         # Identity / Firmware / Uptime
-        model = str(_get(self._identity, "model", default=self.config.router_model or "RT-AX88U"))
+        cfg_model = (self.config.router_model or "").strip()
+        detected_model = ssh_extras.get("productid") or _get(self._identity, "product_id", "model", "productid")
+        model = str(detected_model or (cfg_model if cfg_model and cfg_model.upper() != "AUTO" else "ASUS Merlin"))
         fw_raw = _get(fw_data, "current", "version", default=_get(self._identity, "firmware", default="—"))
         fw_ver = str(fw_raw) if fw_raw is not None else "—"
         merlin_ext = ssh_extras.get("extendno") or ""
@@ -1149,6 +1151,8 @@ class RouterService:
 
     def _build_error_snapshot(self, error_msg: str) -> RouterSnapshot:
         now = datetime.now(timezone.utc)
+        cfg_model = (self.config.router_model or "").strip()
+        err_model = cfg_model if (cfg_model and cfg_model.upper() != "AUTO") else "ASUS Merlin"
         return RouterSnapshot(
             connection=ConnectionInfo(
                 mode="live",
@@ -1159,7 +1163,7 @@ class RouterService:
                 web_ui_url=self.config.web_ui_url,
                 last_error=error_msg,
             ),
-            system=SystemMetrics(model=self.config.router_model or "RT-AX88U"),
+            system=SystemMetrics(model=err_model),
             wan=WanInfo(),
             telemetry=list(self._history),
             ssh=SshStatus(enabled=self.config.ssh_enabled, connected=False, error=error_msg),
@@ -1172,8 +1176,10 @@ class RouterService:
 
     async def get_firmware_status(self, force: bool = False) -> FirmwareStatus:
         snap = await self.get_snapshot()
+        cfg_model = (self.config.router_model or "").strip()
+        target_model = snap.system.model if (not cfg_model or cfg_model.upper() == "AUTO") else cfg_model
         return await self.firmware.check(
-            model=self.config.router_model or snap.system.model,
+            model=target_model,
             current_version=snap.system.firmware,
             web_ui_url=self.config.web_ui_url,
             force=force,
@@ -1549,7 +1555,8 @@ class RouterService:
 
         router = await self._ensure_connected()
         await router.async_set_state(AsusSystem.REBOOT)
-        return ActionResponse(ok=True, message="RT-AX88U wordt nu opnieuw opgestart...")
+        model_label = self._latest_snapshot.system.model if self._latest_snapshot else "Router"
+        return ActionResponse(ok=True, message=f"{model_label} wordt nu opnieuw opgestart...")
 
     # --- Full Router Settings (via LAN-only SSH NVRAM or Demo) ---
 
