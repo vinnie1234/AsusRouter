@@ -55,7 +55,9 @@ def _normalize_private_key(raw: str) -> str:
 
 
 def _fingerprint(key: asyncssh.SSHKey) -> str:
-    digest = hashlib.sha256(key.encode_ssh_public().encode("utf-8")).hexdigest()[:24]
+    raw = key.encode_ssh_public()
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
+    digest = hashlib.sha256(raw_bytes).hexdigest()[:24]
     return f"SHA256:{digest}"
 
 
@@ -119,7 +121,8 @@ class SshService:
         try:
             if not KNOWN_HOST_PATH.parent.exists():
                 return
-            pub = server_key.export_public_key().decode("utf-8").strip()
+            raw_pub = server_key.export_public_key()
+            pub = (raw_pub.decode("utf-8") if isinstance(raw_pub, bytes) else raw_pub).strip()
             if KNOWN_HOST_PATH.exists():
                 pinned = KNOWN_HOST_PATH.read_text(encoding="utf-8").strip()
                 if pinned and pinned != pub:
