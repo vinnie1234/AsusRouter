@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import re
 import shlex
+import socket
 from typing import Optional
 import warnings
 
@@ -46,6 +47,83 @@ PORT_SPEC_REGEX = re.compile(r"^\d{1,5}(:\d{1,5})?$")
 ALLOWED_SERVICES = {"wireless", "firewall", "httpd", "dnsmasq", "wan"}
 KNOWN_HOST_PATH = Path("/data/ssh_known_host.pub")
 
+PORT_LABELS: dict[tuple[str, str], str] = {
+    ("UDP", "443"): "QUIC / HTTP3",
+    ("TCP", "443"): "HTTPS",
+    ("TCP", "80"): "HTTP",
+    ("TCP", "8080"): "HTTP Alt",
+    ("TCP", "8443"): "HTTPS Alt",
+    ("UDP", "53"): "DNS",
+    ("TCP", "53"): "DNS",
+    ("TCP", "853"): "DNS-over-TLS",
+    ("UDP", "123"): "NTP Tijd",
+    ("TCP", "22"): "SSH",
+    ("TCP", "51111"): "SSH",
+    ("UDP", "51820"): "WireGuard",
+    ("UDP", "1194"): "OpenVPN",
+    ("TCP", "1194"): "OpenVPN",
+    ("UDP", "3478"): "STUN / Video-call",
+    ("UDP", "19302"): "Google Meet / WebRTC",
+    ("TCP", "5228"): "Google Push (FCM)",
+    ("TCP", "5223"): "Apple Push (APNs)",
+    ("TCP", "1883"): "MQTT",
+    ("TCP", "8883"): "MQTT TLS",
+    ("TCP", "445"): "SMB Bestandsdeling",
+    ("TCP", "32400"): "Plex Media",
+    ("TCP", "8123"): "Home Assistant",
+    ("TCP", "993"): "IMAPS Mail",
+    ("TCP", "587"): "SMTP Mail",
+    ("TCP", "465"): "SMTPS Mail",
+}
+
+WELL_KNOWN_IPS: dict[str, tuple[str, str]] = {
+    "1.1.1.1": ("one.one.one.one", "Cloudflare"),
+    "1.0.0.1": ("one.one.one.one", "Cloudflare"),
+    "8.8.8.8": ("dns.google", "Google"),
+    "8.8.4.4": ("dns.google", "Google"),
+    "9.9.9.9": ("dns.quad9.net", "Quad9"),
+    "149.112.112.112": ("dns.quad9.net", "Quad9"),
+}
+
+
+def _infer_service_and_org(proto: str, port: str, hostname: str | None, dst_ip: str) -> tuple[str | None, str | None]:
+    service = PORT_LABELS.get((proto.upper(), port)) or PORT_LABELS.get(("TCP", port)) or PORT_LABELS.get(("UDP", port))
+    org: str | None = None
+
+    if dst_ip in WELL_KNOWN_IPS:
+        _, org = WELL_KNOWN_IPS[dst_ip]
+
+    if hostname:
+        h = hostname.lower()
+        org_rules = [
+            (("1e100.net", "google", "youtube", "gstatic", "ggpht"), "Google / YouTube"),
+            (("cloudflare", "workers.dev"), "Cloudflare"),
+            (("aaplimg", "apple", "icloud", "akadns"), "Apple"),
+            (("amazonaws", "awsglobalconfig"), "Amazon AWS"),
+            (("cloudfront",), "Amazon CloudFront"),
+            (("microsoft", "azure", "msedge", "msn.com", "live.com", "office"), "Microsoft"),
+            (("fbcdn", "facebook", "instagram", "whatsapp", "tfbnw"), "Meta"),
+            (("netflix", "nflx"), "Netflix"),
+            (("spotify",), "Spotify"),
+            (("fastly",), "Fastly CDN"),
+            (("akamai",), "Akamai CDN"),
+            (("discord",), "Discord"),
+            (("github",), "GitHub"),
+            (("home-assistant", "nabucasa"), "Home Assistant"),
+        ]
+        for needles, label in org_rules:
+            if any(n in h for n in needles):
+                org = label
+                break
+
+    if org is None:
+        if dst_ip.startswith(("192.168.", "10.", "172.16.", "172.17.", "172.18.")):
+            org = "Lokaal LAN"
+        elif dst_ip.startswith(("104.16.", "104.17.", "104.18.", "172.64.", "172.67.")):
+            org = "Cloudflare"
+
+    return service, org
+
 
 def _normalize_private_key(raw: str) -> str:
     text = raw.strip()
@@ -81,6 +159,7 @@ class SshService:
         self.config = config
         self._last_fingerprint: Optional[str] = None
         self._last_error: Optional[str] = None
+        self._rdns_cache: dict[str, Optional[str]] = {}
 
     def _connect_kwargs(self) -> dict:
         kwargs: dict = {
@@ -494,10 +573,55 @@ class SshService:
         ]
         if ip_clean:
             cmd_parts.append(
-                f"echo '===CONNTRACK==='; grep -F {shlex.quote('src=' + ip_clean + ' ')} /proc/net/nf_conntrack 2>/dev/null | head -n 25 || true"
+                f"echo '===CONNTRACK==='; grep -F {shlex.quote('src=' + ip_clean + ' ')} /proc/net/nf_conntrack 2>/dev/null | head -n 45 || true"
             )
         output = await self._run_command("; ".join(cmd_parts), timeout=6)
-        return self._parse_client_live(mac_up, ip_clean or "—", output)
+        detail = self._parse_client_live(mac_up, ip_clean or "—", output)
+        await self._enrich_connections(detail.active_connections)
+        return detail
+
+    async def _resolve_ptr(self, ip: str) -> Optional[str]:
+        if ip in WELL_KNOWN_IPS:
+            return WELL_KNOWN_IPS[ip][0]
+        if ip in self._rdns_cache:
+            return self._rdns_cache[ip]
+
+        def _lookup() -> Optional[str]:
+            try:
+                host, _, _ = socket.gethostbyaddr(ip)
+                return host
+            except Exception:
+                return None
+
+        try:
+            host = await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=0.45)
+        except Exception:
+            host = None
+
+        if len(self._rdns_cache) > 500:
+            self._rdns_cache.clear()
+        self._rdns_cache[ip] = host
+        return host
+
+    async def _enrich_connections(self, conns: list[ClientConnectionEntry]) -> None:
+        unique_ips = list({c.dst_ip for c in conns if c.dst_ip})
+        if unique_ips:
+            resolved = await asyncio.gather(*(self._resolve_ptr(ip) for ip in unique_ips))
+            ip_map = dict(zip(unique_ips, resolved))
+        else:
+            ip_map = {}
+
+        for c in conns:
+            host = ip_map.get(c.dst_ip)
+            c.hostname = host
+            service, org = _infer_service_and_org(c.protocol, c.dst_port, host, c.dst_ip)
+            c.service_label = service
+            c.org_hint = org
+
+        conns.sort(
+            key=lambda c: ((c.bytes_down or 0) + (c.bytes_up or 0), c.state == "ESTABLISHED"),
+            reverse=True,
+        )
 
     def _parse_client_live(self, mac: str, ip: str, raw: str) -> ClientLiveDetail:
         sections: dict[str, list[str]] = {}
@@ -561,15 +685,22 @@ class SshService:
         for line in sections.get("CONNTRACK", []):
             proto_m = re.search(r"\b(tcp|udp|icmp)\b", line, re.IGNORECASE)
             dst_m = re.search(r"\bdst=([0-9.]+)", line)
+            sport_m = re.search(r"\bsport=(\d+)", line)
             dport_m = re.search(r"\bdport=(\d+)", line)
             state_m = re.search(r"\b(ESTABLISHED|SYN_SENT|TIME_WAIT|CLOSE_WAIT|ASSURED)\b", line)
+            bytes_matches = re.findall(r"\bbytes=(\d+)", line)
+            b_up = int(bytes_matches[0]) if len(bytes_matches) >= 1 else None
+            b_down = int(bytes_matches[1]) if len(bytes_matches) >= 2 else None
             if dst_m:
                 conns.append(
                     ClientConnectionEntry(
                         protocol=(proto_m.group(1).upper() if proto_m else "IP"),
                         dst_ip=dst_m.group(1),
                         dst_port=(dport_m.group(1) if dport_m else "—"),
+                        src_port=(sport_m.group(1) if sport_m else ""),
                         state=(state_m.group(1) if state_m else ""),
+                        bytes_up=b_up,
+                        bytes_down=b_down,
                     )
                 )
 

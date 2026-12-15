@@ -68,7 +68,13 @@ export interface ClientConnectionEntry {
   protocol: string;
   dst_ip: string;
   dst_port: string;
+  src_port?: string;
   state: string;
+  hostname?: string | null;
+  service_label?: string | null;
+  org_hint?: string | null;
+  bytes_up?: number | null;
+  bytes_down?: number | null;
 }
 
 export interface ClientLiveDetail {

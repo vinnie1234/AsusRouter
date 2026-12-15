@@ -16,6 +16,13 @@ import { api } from '../api';
 import { Badge, Card, SignalBars } from './UiPrimitives';
 import type { ClientDevice, ClientLiveDetail } from '../types';
 
+function formatBytes(bytes: number | null | undefined): string | null {
+  if (bytes === null || bytes === undefined || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
 export function ClientDetailDrawer({
   client,
   sshReady,
@@ -228,19 +235,78 @@ export function ClientDetailDrawer({
               <p className="text-xs text-slate-400">{live.note}</p>
             )}
             {live && live.active_connections.length > 0 ? (
-              <div className="max-h-44 space-y-1 overflow-auto font-mono text-[11px]">
-                {live.active_connections.map((conn, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between rounded-lg bg-slate-900/70 px-2.5 py-1 text-slate-300"
-                  >
-                    <span>
-                      <strong className="text-sky-300">{conn.protocol}</strong> → {conn.dst_ip}:
-                      {conn.dst_port}
-                    </span>
-                    <span className="text-[10px] text-slate-500">{conn.state}</span>
-                  </div>
-                ))}
+              <div className="space-y-2.5">
+                {/* Service / Provider summary pills */}
+                {(() => {
+                  const counts = new Map<string, number>();
+                  for (const c of live.active_connections) {
+                    const key = c.org_hint || c.service_label;
+                    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+                  }
+                  const summary = Array.from(counts.entries()).slice(0, 6);
+                  if (summary.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap gap-1.5">
+                      {summary.map(([label, count]) => (
+                        <Badge key={label} tone="sky">
+                          {label} ({count})
+                        </Badge>
+                      ))}
+                    </div>
+                  );
+                })()}
+
+                <div className="max-h-60 space-y-1.5 overflow-auto text-[11px]">
+                  {live.active_connections.map((conn, i) => {
+                    const downStr = formatBytes(conn.bytes_down);
+                    const upStr = formatBytes(conn.bytes_up);
+                    return (
+                      <div
+                        key={i}
+                        className="rounded-xl border border-slate-800/70 bg-slate-900/70 px-3 py-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {conn.org_hint && (
+                                <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                  {conn.org_hint}
+                                </span>
+                              )}
+                              {conn.service_label && (
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                                  {conn.service_label}
+                                </span>
+                              )}
+                              <span className="truncate font-medium text-slate-100">
+                                {conn.hostname || conn.dst_ip}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 tabular-nums font-mono text-[10px] text-slate-400">
+                              {conn.protocol} · {conn.dst_ip}:{conn.dst_port}
+                              {conn.src_port ? ` (van :${conn.src_port})` : ''}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-right">
+                            {conn.state && (
+                              <div className="text-[10px] font-medium text-slate-400">
+                                {conn.state}
+                              </div>
+                            )}
+                            {(downStr || upStr) && (
+                              <div className="tabular-nums text-[10px] text-sky-300">
+                                {downStr ? `↓ ${downStr}` : ''}
+                                {downStr && upStr ? ' · ' : ''}
+                                {upStr ? `↑ ${upStr}` : ''}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : live?.ssh_used ? (
               <p className="text-xs text-slate-500">

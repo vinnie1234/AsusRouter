@@ -74,7 +74,13 @@ class ClientConnectionEntry(BaseModel):
     protocol: str
     dst_ip: str
     dst_port: str
+    src_port: str = ""
     state: str = ""
+    hostname: str | None = None
+    service_label: str | None = None
+    org_hint: str | None = None
+    bytes_up: int | None = None
+    bytes_down: int | None = None
 
 
 class ClientLiveDetail(BaseModel):
