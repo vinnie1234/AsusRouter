@@ -1380,9 +1380,47 @@ class RouterService:
             bw_5g=bw_5g,
         )
         await self.refresh_once(force_heavy=True)
+        await self._recompute_cached_scan_channels(
+            ch_2g=target_2g if cur_2g != target_2g else None,
+            ch_5g=target_5g if cur_5g != target_5g else None,
+        )
         return ActionResponse(
             ok=True,
             message=f"Kanalen aangepast: 2.4 GHz → {target_2g}, 5 GHz → {target_5g} (draadloos herstart)",
+        )
+
+    async def _recompute_cached_scan_channels(
+        self,
+        ch_2g: int | None = None,
+        ch_5g: int | None = None,
+    ) -> None:
+        scan = self._last_wifi_scan
+        if scan is None:
+            return
+        snap = await self.get_snapshot()
+        own_channels: dict[str, tuple[int, str]] = {
+            r.band: (r.channel, r.ssid or next((w.ssid for w in snap.wlans if not w.is_guest and w.band == r.band), r.band))
+            for r in snap.radios
+            if r.channel
+        }
+        if ch_2g:
+            ssid_2g = own_channels.get("2.4GHz", (ch_2g, next((w.ssid for w in snap.wlans if not w.is_guest and w.band == "2.4GHz"), "2.4GHz")))[1]
+            own_channels["2.4GHz"] = (ch_2g, ssid_2g)
+        if ch_5g:
+            ssid_5g = own_channels.get("5GHz", (ch_5g, next((w.ssid for w in snap.wlans if not w.is_guest and w.band == "5GHz"), "5GHz")))[1]
+            own_channels["5GHz"] = (ch_5g, ssid_5g)
+
+        usage, rec_2g, rec_5g, reason_2g, reason_5g = self.ssh._compute_wifi_channel_usage(
+            scan.neighbors, own_channels=own_channels
+        )
+        self._last_wifi_scan = scan.model_copy(
+            update={
+                "channel_usage": usage,
+                "recommended_2g": rec_2g,
+                "recommended_5g": rec_5g,
+                "reason_2g": reason_2g,
+                "reason_5g": reason_5g,
+            }
         )
 
     def get_last_wifi_scan(self) -> WifiScanResponse | None:
@@ -1801,6 +1839,12 @@ class RouterService:
 
         await self.ssh.update_wlan_config(req.id, req.ssid, req.password, req.hidden, req.channel)
         await self.refresh_once(force_heavy=True)
+        if req.channel is not None and req.channel > 0:
+            is_5g = "5" in req.id.lower() or "wl1" in req.id.lower() or req.channel >= 36
+            await self._recompute_cached_scan_channels(
+                ch_2g=None if is_5g else req.channel,
+                ch_5g=req.channel if is_5g else None,
+            )
         return ActionResponse(ok=True, message=f"Wi-Fi '{req.ssid}' opgeslagen (draadloos herstart)")
 
     async def update_system_config(self, req: SystemConfigUpdateRequest) -> ActionResponse:

@@ -47,6 +47,8 @@ export function WifiView({
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanBand, setScanBand] = useState<'all' | '2.4GHz' | '5GHz'>('all');
 
+  const radioChannelKey = radios.map((r) => `${r.band}:${r.channel ?? ''}`).join(',');
+
   useEffect(() => {
     api
       .getWifiScan()
@@ -54,7 +56,7 @@ export function WifiView({
         if (res) setScanData(res);
       })
       .catch(() => {});
-  }, []);
+  }, [radioChannelKey]);
 
   const handleRunScan = async () => {
     setScanning(true);
@@ -372,8 +374,9 @@ export function WifiView({
                         {buckets.map((b) => {
                           const congestion = Math.max(8, 100 - b.score);
                           const isExactOwn =
-                            (resolvedOwn5 !== null && resolvedOwn5 === b.channel) ||
-                            Boolean(b.own_ssid);
+                            resolvedOwn5 !== null
+                              ? resolvedOwn5 === b.channel
+                              : Boolean(b.own_ssid);
                           const inOwnWideBlock =
                             band === '5GHz' &&
                             ownBw !== null &&
