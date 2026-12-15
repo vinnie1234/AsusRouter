@@ -94,6 +94,8 @@ export interface WifiScanResponse {
   channel_usage: ChannelUsageBucket[];
   recommended_2g: number;
   recommended_5g: number;
+  reason_2g?: string | null;
+  reason_5g?: string | null;
   note?: string | null;
 }
 

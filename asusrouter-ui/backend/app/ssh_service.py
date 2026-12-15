@@ -628,13 +628,14 @@ class SshService:
             ssid_m = re.search(r'SSID:\s*"([^"]*)"', text)
             noise_m = re.search(r"noise:\s*(-?\d+)\s*dBm", text, re.IGNORECASE)
             ch_m = re.search(r"Chanspec:\s*[^\s]+\s+channel\s+(\d+)\s+(\d+)MHz", text, re.IGNORECASE)
-            if not ch_m:
-                ch_m2 = re.search(r"Primary channel:\s*(\d+)", text, re.IGNORECASE)
-                channel = int(ch_m2.group(1)) if ch_m2 else None
-                bw = None
-            else:
+            prim_m = re.search(r"Primary channel:\s*(\d+)", text, re.IGNORECASE)
+            bw = int(ch_m.group(2)) if ch_m else None
+            if prim_m:
+                channel = int(prim_m.group(1))
+            elif ch_m:
                 channel = int(ch_m.group(1))
-                bw = int(ch_m.group(2))
+            else:
+                channel = None
 
             radios.append(
                 RadioStatus(
@@ -1527,37 +1528,47 @@ class SshService:
                 )
 
         neighbors.sort(key=lambda n: n.rssi, reverse=True)
-        usage, rec_2g, rec_5g = self._compute_wifi_channel_usage(neighbors, own_channels=own_channels)
+        usage, rec_2g, rec_5g, reason_2g, reason_5g = self._compute_wifi_channel_usage(
+            neighbors, own_channels=own_channels
+        )
         return WifiScanResponse(
             scanned_at=datetime.now(timezone.utc).isoformat(),
             neighbors=neighbors,
             channel_usage=usage,
             recommended_2g=rec_2g,
             recommended_5g=rec_5g,
+            reason_2g=reason_2g,
+            reason_5g=reason_5g,
         )
 
     @staticmethod
     def _compute_wifi_channel_usage(
         neighbors: list[WifiNeighborNetwork],
         own_channels: dict[str, tuple[int, str]] | None = None,
-    ) -> tuple[list[ChannelUsageBucket], int, int]:
+    ) -> tuple[list[ChannelUsageBucket], int, int, str, str]:
         buckets: list[ChannelUsageBucket] = []
         own_map = own_channels or {}
 
+        # Non-overlapping RSSI interference scaling (~1 at -95 dBm, ~8 at -71 dBm, ~21 at -50 dBm)
+        def _rssi_weight(rssi: int) -> float:
+            clamped = max(-96, min(-25, rssi))
+            return max(1.0, ((clamped + 96) ** 1.35) * 0.105)
+
         # 2.4 GHz (channels 1..13, recommend among standard non-overlapping 1, 6, 11)
+        # Adjacent/partial overlap (dist 1..3) causes uncoordinated ACI collisions (no CSMA/CA preamble sharing),
+        # so partial overlap weighs heavier than polite co-channel sharing on dist 0.
         ch2_list = list(range(1, 14))
         n2 = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own]
         own2 = [n for n in neighbors if n.band == "2.4GHz" and n.is_own]
         live_2g_ch, live_2g_ssid = own_map.get("2.4GHz", (None, None))
-        overlap_2g_weights = {0: 1.0, 1: 0.75, 2: 0.45, 3: 0.20, 4: 0.06}
-
-        def _rssi_weight(rssi: int) -> float:
-            clamped = max(-96, min(-25, rssi))
-            return max(1.0, ((clamped + 96) ** 1.35) * 0.12)
+        overlap_2g_weights = {0: 1.0, 1: 1.35, 2: 1.10, 3: 0.75, 4: 0.25}
 
         raw_2g_penalty: dict[int, float] = {}
+        scores_2g: dict[int, int] = {}
+        direct_2g_counts: dict[int, int] = {}
         for ch in ch2_list:
             direct = [n for n in n2 if n.channel == ch]
+            direct_2g_counts[ch] = len(direct)
             own_here = live_2g_ssid if live_2g_ch == ch else next((n.ssid for n in own2 if n.channel == ch), None)
             penalty = sum(
                 _rssi_weight(n.rssi) * overlap_2g_weights[abs(n.channel - ch)]
@@ -1566,6 +1577,7 @@ class SshService:
             )
             raw_2g_penalty[ch] = penalty
             score = max(0, min(100, round(100 - penalty)))
+            scores_2g[ch] = score
             buckets.append(
                 ChannelUsageBucket(
                     band="2.4GHz",
@@ -1581,14 +1593,39 @@ class SshService:
             (1, 6, 11),
             key=lambda c: (raw_2g_penalty.get(c, 9999.0), 0 if c == live_2g_ch else 1, c),
         )
+        std_cmp = ", ".join(f"ch {c}: {scores_2g[c]}/100 ({direct_2g_counts[c]}x)" for c in (1, 6, 11))
+        if live_2g_ch == best_2g:
+            reason_2g = (
+                f"Je zit al op het beste 2.4 GHz-kanaal (Kanaal {best_2g}, vrije score {scores_2g[best_2g]}/100). "
+                f"Standaardkanalen: {std_cmp}."
+            )
+        elif live_2g_ch is not None and live_2g_ch not in (1, 6, 11):
+            overlap_cnt = sum(1 for n in n2 if abs(n.channel - live_2g_ch) <= 3)
+            reason_2g = (
+                f"Kanaal {best_2g} ({direct_2g_counts[best_2g]}x direct, score {scores_2g[best_2g]}/100) is beter dan jouw kanaal {live_2g_ch} (score {scores_2g.get(live_2g_ch, 0)}/100): "
+                f"kanaal {live_2g_ch} is 20 MHz breed (kanaal {max(1, live_2g_ch - 2)}–{min(13, live_2g_ch + 2)}) en pakt deels overlap mee van {overlap_cnt} buurnetwerken zonder nette CSMA/CA-afstemming. "
+                f"Alleen 1, 6 en 11 overlappen elkaar niet ({std_cmp})."
+            )
+        elif live_2g_ch is not None:
+            reason_2g = (
+                f"Kanaal {best_2g} (score {scores_2g[best_2g]}/100, {direct_2g_counts[best_2g]}x) is rustiger dan jouw huidige kanaal {live_2g_ch} "
+                f"(score {scores_2g.get(live_2g_ch, 0)}/100, {direct_2g_counts.get(live_2g_ch, 0)}x). Vergelijking: {std_cmp}."
+            )
+        else:
+            reason_2g = f"Kanaal {best_2g} is het rustigste niet-overlappende 2.4 GHz-kanaal ({std_cmp})."
 
         # 5 GHz standard channels (account for 80MHz bonded blocks: [36-48], [52-64], [100-112], [132-140])
+        # Also map 80MHz center frequencies (42->36-48, 58->52-64, 106->100-112, 138->132-140).
         ch5_list = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 132, 136, 140]
+        block_ranges = {1: (36, 48), 2: (52, 64), 3: (100, 112), 4: (132, 140)}
+        center_to_block = {42: 1, 58: 2, 106: 3, 138: 4}
         n5 = [n for n in neighbors if n.band == "5GHz" and not n.is_own]
         own5 = [n for n in neighbors if n.band == "5GHz" and n.is_own]
         live_5g_ch, live_5g_ssid = own_map.get("5GHz", (None, None))
 
         def _block5(c: int) -> int:
+            if c in center_to_block:
+                return center_to_block[c]
             if 36 <= c <= 48:
                 return 1
             if 52 <= c <= 64:
@@ -1597,18 +1634,32 @@ class SshService:
                 return 3
             return 4
 
+        live_5g_block = _block5(live_5g_ch) if live_5g_ch is not None else None
         raw_5g_penalty: dict[int, float] = {}
+        scores_5g: dict[int, int] = {}
+        block_counts: dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0}
+        for b_id in block_counts:
+            block_counts[b_id] = sum(1 for n in n5 if _block5(n.channel) == b_id)
+
         for ch in ch5_list:
             direct = [n for n in n5 if n.channel == ch]
             blk = _block5(ch)
             same_block = [n for n in n5 if _block5(n.channel) == blk]
-            own_here = live_5g_ssid if live_5g_ch == ch else next((n.ssid for n in own5 if n.channel == ch), None)
-            # Direct interference weighs full, bonded block overlap (40/80MHz neighbors) weighs 40%
+            own_here = None
+            if live_5g_ch == ch:
+                own_here = live_5g_ssid
+            elif live_5g_ch in center_to_block and live_5g_block == blk and ch == block_ranges[blk][0]:
+                own_here = live_5g_ssid
+            else:
+                own_here = next((n.ssid for n in own5 if n.channel == ch), None)
+
+            # Direct interference weighs full, bonded block overlap (40/80MHz neighbors) weighs 45%
             penalty = sum(_rssi_weight(n.rssi) for n in direct) + sum(
-                _rssi_weight(n.rssi) * 0.4 for n in same_block if n.channel != ch
+                _rssi_weight(n.rssi) * 0.45 for n in same_block if n.channel != ch
             )
             raw_5g_penalty[ch] = penalty
             score = max(0, min(100, round(100 - penalty)))
+            scores_5g[ch] = score
             buckets.append(
                 ChannelUsageBucket(
                     band="5GHz",
@@ -1622,9 +1673,29 @@ class SshService:
 
         best_5g = min(
             ch5_list,
-            key=lambda c: (raw_5g_penalty.get(c, 9999.0), 0 if c == live_5g_ch else 1, c),
+            key=lambda c: (
+                raw_5g_penalty.get(c, 9999.0),
+                0 if c == live_5g_ch else 1,
+                0 if _block5(c) == 1 else 1,
+                c,
+            ),
         )
-        return buckets, best_2g, best_5g
+        best_blk = _block5(best_5g)
+        b_lo, b_hi = block_ranges[best_blk]
+        dfs_note = " (DFS-kanaal: na toepassen wacht 5 GHz ~60 sec op radarcheck)" if best_5g >= 52 else " (non-DFS, direct actief)"
+        if live_5g_block is not None:
+            o_lo, o_hi = block_ranges[live_5g_block]
+            if live_5g_block == best_blk and raw_5g_penalty.get(live_5g_ch or best_5g, 9999.0) <= raw_5g_penalty[best_5g] + 1e-6:
+                reason_5g = f"Je zit al in het rustigste 5 GHz-blok ({o_lo}–{o_hi}, {block_counts[best_blk]} buurnetwerken, score {scores_5g[best_5g]}/100)."
+            else:
+                reason_5g = (
+                    f"80 MHz-blok {b_lo}–{b_hi} (kanaal {best_5g}) heeft {block_counts[best_blk]} buurnetwerken (score {scores_5g[best_5g]}/100), "
+                    f"tegenover {block_counts[live_5g_block]} buurnetwerken in jouw huidige blok {o_lo}–{o_hi}{dfs_note}."
+                )
+        else:
+            reason_5g = f"80 MHz-blok {b_lo}–{b_hi} (kanaal {best_5g}) heeft de minste drukte ({block_counts[best_blk]} buurnetwerken, score {scores_5g[best_5g]}/100){dfs_note}."
+
+        return buckets, best_2g, best_5g, reason_2g, reason_5g
 
     async def wake_on_lan(self, mac: str) -> None:
         if not MAC_REGEX.match(mac):

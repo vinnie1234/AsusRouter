@@ -312,11 +312,28 @@ export function WifiView({
                 .map((band) => {
                   const buckets = scanData.channel_usage.filter((u) => u.band === band);
                   const recChannel = band === '2.4GHz' ? scanData.recommended_2g : scanData.recommended_5g;
+                  const reasonText = band === '2.4GHz' ? scanData.reason_2g : scanData.reason_5g;
                   const ownWlan = mainWlans.find((w) => w.band === band);
                   const liveRadio = radios.find((r) => r.band === band);
                   const ownChannel = liveRadio?.channel ?? ownWlan?.channel ?? null;
                   const ownBw = liveRadio?.bandwidth_mhz ?? null;
-                  const alreadyOptimal = ownChannel !== null && ownChannel === recChannel;
+                  const block5Of = (ch: number | null): number | null => {
+                    if (ch === null) return null;
+                    if (ch === 42 || (ch >= 36 && ch <= 48)) return 1;
+                    if (ch === 58 || (ch >= 52 && ch <= 64)) return 2;
+                    if (ch === 106 || (ch >= 100 && ch <= 112)) return 3;
+                    if (ch === 138 || (ch >= 132 && ch <= 140)) return 4;
+                    return null;
+                  };
+                  const centerToPrimary5: Record<number, number> = { 42: 36, 58: 52, 106: 100, 138: 132 };
+                  const resolvedOwn5 = ownChannel !== null && band === '5GHz' ? (centerToPrimary5[ownChannel] ?? ownChannel) : ownChannel;
+                  const ownBlock5 = band === '5GHz' ? block5Of(ownChannel) : null;
+                  const recBlock5 = band === '5GHz' ? block5Of(recChannel) : null;
+                  const alreadyOptimal =
+                    ownChannel !== null &&
+                    (ownChannel === recChannel ||
+                      resolvedOwn5 === recChannel ||
+                      (band === '5GHz' && ownBw !== null && ownBw >= 80 && ownBlock5 !== null && ownBlock5 === recBlock5));
                   return (
                     <div
                       key={band}
@@ -354,9 +371,16 @@ export function WifiView({
                       <div className="flex items-end gap-1.5 pt-2">
                         {buckets.map((b) => {
                           const congestion = Math.max(8, 100 - b.score);
-                          const isOwn =
-                            (ownChannel !== null && ownChannel === b.channel) ||
+                          const isExactOwn =
+                            (resolvedOwn5 !== null && resolvedOwn5 === b.channel) ||
                             Boolean(b.own_ssid);
+                          const inOwnWideBlock =
+                            band === '5GHz' &&
+                            ownBw !== null &&
+                            ownBw >= 80 &&
+                            ownBlock5 !== null &&
+                            block5Of(b.channel) === ownBlock5;
+                          const isOwn = isExactOwn || inOwnWideBlock;
                           const isRec = b.channel === recChannel;
                           return (
                             <div
@@ -369,7 +393,7 @@ export function WifiView({
                                   isOwn ? 'text-sky-300' : 'text-slate-500'
                                 }`}
                               >
-                                {isOwn ? 'JIJ' : b.networks_count > 0 ? `${b.networks_count}x` : ''}
+                                {isExactOwn ? 'JIJ' : b.networks_count > 0 ? `${b.networks_count}x` : inOwnWideBlock ? '80M' : ''}
                               </span>
                               <div
                                 className={`flex h-16 w-full items-end rounded-md p-0.5 ${
@@ -421,6 +445,12 @@ export function WifiView({
                           <span className="h-2 w-2 rounded-full bg-rose-400" /> Druk bezet
                         </span>
                       </div>
+                      {reasonText && (
+                        <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                          <span className="font-semibold text-emerald-300">Waarom beter: </span>
+                          {reasonText}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

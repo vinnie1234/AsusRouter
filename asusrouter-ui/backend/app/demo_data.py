@@ -612,4 +612,6 @@ class DemoRouterSimulator:
             channel_usage=buckets,
             recommended_2g=11,
             recommended_5g=100,
+            reason_2g="Kanaal 11 is volledig vrij van buurnetwerken en overlapt niet met kanaal 1 of 6.",
+            reason_5g="80 MHz-blok 100–112 (kanaal 100) heeft 0 buurnetwerken tegenover 3 in blok 36–48.",
         )

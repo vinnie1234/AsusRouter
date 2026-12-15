@@ -98,6 +98,8 @@ class WifiScanResponse(BaseModel):
     channel_usage: list[ChannelUsageBucket] = Field(default_factory=list)
     recommended_2g: int = 1
     recommended_5g: int = 36
+    reason_2g: str | None = None
+    reason_5g: str | None = None
     note: str | None = None
 
 
