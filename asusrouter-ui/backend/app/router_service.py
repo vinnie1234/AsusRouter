@@ -413,7 +413,7 @@ class RouterService:
 
         led_enabled = bool(_get(led_data, "state", "led", default=led_data if isinstance(led_data, bool) else True))
 
-        clients = self._extract_clients(clients_data)
+        clients = self._extract_clients(clients_data, ssh_extras.get("mac_names", {}))
         wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
@@ -423,6 +423,11 @@ class RouterService:
             loaded_via_ssh=False,
             ssh_error=ssh_status.error,
         )
+        # Fill any missing static DHCP lease names from discovered clients
+        client_names = {c.mac: c.name for c in clients if c.name and not MAC_LIKE_RE.match(c.name)}
+        for lease in settings_bundle.dhcp_dns.static_leases:
+            if not lease.name and lease.mac in client_names:
+                lease.name = client_names[lease.mac]
         if settings_bundle.security.ddns_hostname:
             wan_info.ddns_host = settings_bundle.security.ddns_hostname
 
@@ -545,7 +550,9 @@ class RouterService:
             total_tx_gb=total_tx_gb,
         )
 
-    def _extract_clients(self, clients_data: Any) -> list[ClientDevice]:
+    def _extract_clients(
+        self, clients_data: Any, mac_names: dict[str, str] | None = None
+    ) -> list[ClientDevice]:
         items: list[ClientDevice] = []
         if not isinstance(clients_data, dict):
             return items
@@ -645,6 +652,8 @@ class RouterService:
             mem = self._client_memory.get(mac_up, {})
             if raw_name and not MAC_LIKE_RE.match(raw_name):
                 mem["name"] = raw_name
+            elif mac_names and mac_up in mac_names:
+                mem["name"] = mac_names[mac_up]
             final_name = mem.get("name") or raw_name or mac_up
 
             if raw_vendor:

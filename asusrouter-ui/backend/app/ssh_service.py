@@ -228,10 +228,11 @@ class SshService:
             "echo '===NVRAM==='; "
             "for k in dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
             "dhcp_dns1_x dhcp_dns2_x wan_dnsenable_x wan_dns1_x wan_dns2_x dnspriv_enable "
-            "dhcp_staticlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
+            "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
             "reboot_schedule_enable smart_connect_x; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
+            "echo '===LEASES==='; cat /var/lib/misc/dnsmasq.leases 2>/dev/null || true; "
             "echo '===DF==='; df -h /jffs /tmp /mnt/* 2>/dev/null | tail -n +2"
         )
         try:
@@ -300,7 +301,8 @@ class SshService:
                 k, _, v = line.partition("=")
                 nvram[k.strip()] = v.strip()
 
-        settings = self._build_settings_bundle(nvram, sections.get("DF", []))
+        mac_names = self._collect_mac_names(nvram, sections.get("LEASES", []))
+        settings = self._build_settings_bundle(nvram, sections.get("DF", []), mac_names)
         port_forwards = self._parse_vts_rulelist(
             nvram.get("vts_rulelist", ""),
             enabled=nvram.get("vts_enable_x", "1") == "1",
@@ -312,21 +314,57 @@ class SshService:
             "vpn_director_rules": rules,
             "settings": settings,
             "port_forwards": port_forwards,
+            "mac_names": mac_names,
             **temps,
         }
 
-    def _build_settings_bundle(self, nv: dict[str, str], df_lines: list[str]) -> RouterSettingsBundle:
+    @staticmethod
+    def _collect_mac_names(nv: dict[str, str], lease_lines: list[str]) -> dict[str, str]:
+        names: dict[str, str] = {}
+        # 1. dnsmasq.leases: <expiry> <mac> <ip> <hostname> <clientid>
+        for line in lease_lines:
+            cols = line.split()
+            if len(cols) >= 4 and MAC_REGEX.match(cols[1]) and cols[3] not in ("*", ""):
+                names[cols[1].upper()] = cols[3]
+
+        # 2. custom_clientlist: <NAME>MAC>...
+        for entry in nv.get("custom_clientlist", "").split("<"):
+            parts = entry.split(">")
+            if len(parts) >= 2 and parts[0].strip() and MAC_REGEX.match(parts[1].strip()):
+                names[parts[1].strip().upper()] = parts[0].strip()
+
+        # 3. dhcp_hostnames (Merlin 386/388+): <MAC>HOSTNAME
+        for entry in nv.get("dhcp_hostnames", "").split("<"):
+            parts = entry.split(">")
+            if len(parts) >= 2 and MAC_REGEX.match(parts[0].strip()) and parts[1].strip():
+                names[parts[0].strip().upper()] = parts[1].strip()
+
+        return names
+
+    def _build_settings_bundle(
+        self, nv: dict[str, str], df_lines: list[str], mac_names: dict[str, str]
+    ) -> RouterSettingsBundle:
         static_leases: list[DhcpStaticLease] = []
         for item in nv.get("dhcp_staticlist", "").split("<"):
             if not item.strip():
                 continue
             parts = item.split(">")
             if len(parts) >= 2 and parts[0]:
+                mac_up = parts[0].strip().upper()
+                inline_name = ""
+                if len(parts) >= 4 and parts[3].strip():
+                    inline_name = parts[3].strip()
+                elif len(parts) >= 3 and parts[2].strip():
+                    # Ignore column 2 if it's a per-client DNS IP
+                    try:
+                        ipaddress.IPv4Address(parts[2].strip())
+                    except ValueError:
+                        inline_name = parts[2].strip()
                 static_leases.append(
                     DhcpStaticLease(
-                        mac=parts[0].upper(),
-                        ip=parts[1],
-                        name=parts[2] if len(parts) > 2 else "",
+                        mac=mac_up,
+                        ip=parts[1].strip(),
+                        name=mac_names.get(mac_up) or inline_name,
                     )
                 )
 
@@ -465,20 +503,37 @@ class SshService:
         ip_clean = _validate_ip(ip)
         mac_up = mac.upper()
         name_clean = _clean_nvram_text(name, 32)
-        current = await self._run_command("nvram get dhcp_staticlist 2>/dev/null")
-        entries = [e for e in current.split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
-        entries.append(f"{mac_up}>{ip_clean}>{name_clean}")
-        new_val = "".join(f"<{e}" for e in entries)
-        await self._nvram_apply({"dhcp_staticlist": new_val}, ["dnsmasq"])
+        raw = await self._run_command(
+            "nvram get dhcp_staticlist 2>/dev/null; echo '===HOSTS==='; nvram get dhcp_hostnames 2>/dev/null"
+        )
+        stat_raw, _, hosts_raw = raw.partition("===HOSTS===")
+        entries = [e for e in stat_raw.strip().split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
+        entries.append(f"{mac_up}>{ip_clean}>")
+        new_static = "".join(f"<{e}" for e in entries)
+
+        host_entries = [e for e in hosts_raw.strip().split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
+        if name_clean:
+            host_entries.append(f"{mac_up}>{name_clean}")
+        new_hosts = "".join(f"<{e}" for e in host_entries)
+        await self._nvram_apply({"dhcp_staticlist": new_static, "dhcp_hostnames": new_hosts}, ["dnsmasq"])
 
     async def delete_static_lease(self, mac: str) -> None:
         if not MAC_REGEX.match(mac):
             raise ValueError("Ongeldig MAC-adres")
         mac_up = mac.upper()
-        current = await self._run_command("nvram get dhcp_staticlist 2>/dev/null")
-        entries = [e for e in current.split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
-        new_val = "".join(f"<{e}" for e in entries)
-        await self._nvram_apply({"dhcp_staticlist": new_val}, ["dnsmasq"])
+        raw = await self._run_command(
+            "nvram get dhcp_staticlist 2>/dev/null; echo '===HOSTS==='; nvram get dhcp_hostnames 2>/dev/null"
+        )
+        stat_raw, _, hosts_raw = raw.partition("===HOSTS===")
+        entries = [e for e in stat_raw.strip().split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
+        host_entries = [e for e in hosts_raw.strip().split("<") if e.strip() and not e.upper().startswith(mac_up + ">")]
+        await self._nvram_apply(
+            {
+                "dhcp_staticlist": "".join(f"<{e}" for e in entries),
+                "dhcp_hostnames": "".join(f"<{e}" for e in host_entries),
+            },
+            ["dnsmasq"],
+        )
 
     async def add_port_forward(self, req: PortForwardAddRequest) -> None:
         if not PORT_SPEC_REGEX.match(req.external_port.strip()) or not PORT_SPEC_REGEX.match(req.internal_port.strip()):
