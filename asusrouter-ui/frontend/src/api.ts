@@ -1,4 +1,13 @@
-import type { ActionResponse, ClientLiveDetail, FirmwareStatus, RouterSnapshot, SpeedTestResult } from './types';
+import type {
+  ActionResponse,
+  ClientLiveDetail,
+  FirmwareStatus,
+  HistoryOverviewResponse,
+  RouterSnapshot,
+  SpeedTestResult,
+  TimeRangeKey,
+  WifiScanResponse,
+} from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`./api/${path}`, {
@@ -17,8 +26,14 @@ export const api = {
   getSnapshot: (refresh = false) =>
     request<RouterSnapshot>(`snapshot?refresh=${refresh ? 'true' : 'false'}`),
 
-  getClientLive: (mac: string) =>
-    request<ClientLiveDetail>(`clients/${encodeURIComponent(mac)}/live`),
+  getClientLive: (mac: string, range: TimeRangeKey = '24h') =>
+    request<ClientLiveDetail>(`clients/${encodeURIComponent(mac)}/live?range=${range}`),
+
+  getHistoryOverview: (range: TimeRangeKey) =>
+    request<HistoryOverviewResponse>(`history/overview?range=${range}`),
+
+  getWifiScan: () => request<WifiScanResponse | null>('wifi/scan'),
+  runWifiScan: () => request<WifiScanResponse>('wifi/scan', { method: 'POST' }),
 
   subscribeLive: (
     onSnapshot: (snap: RouterSnapshot) => void,
@@ -202,6 +217,19 @@ export const api = {
     request<ActionResponse>('settings/port-forward/delete', {
       method: 'POST',
       body: JSON.stringify({ index }),
+    }),
+
+  editPortForward: (payload: {
+    index: number;
+    name: string;
+    protocol: 'TCP' | 'UDP' | 'BOTH';
+    external_port: string;
+    internal_ip: string;
+    internal_port: string;
+  }) =>
+    request<ActionResponse>('settings/port-forward/edit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   saveSecurity: (payload: {

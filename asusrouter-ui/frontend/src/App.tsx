@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   ExternalLink,
+  Flame,
   Laptop,
   Network,
   RefreshCw,
@@ -18,6 +19,7 @@ import { Badge } from './components/UiPrimitives';
 import type { FirmwareStatus, RouterSnapshot } from './types';
 import { ClientsView, type ClientFilterType } from './views/ClientsView';
 import { DashboardView } from './views/DashboardView';
+import { FirewallView } from './views/FirewallView';
 import { NetworkSettingsView } from './views/NetworkSettingsView';
 import { SystemView } from './views/SystemView';
 import { TopologyView } from './views/TopologyView';
@@ -25,7 +27,7 @@ import { TrafficView } from './views/TrafficView';
 import { VpnView } from './views/VpnView';
 import { WifiView } from './views/WifiView';
 
-type TabId = 'dashboard' | 'traffic' | 'topology' | 'clients' | 'wifi' | 'network' | 'vpn' | 'system';
+type TabId = 'dashboard' | 'traffic' | 'topology' | 'clients' | 'wifi' | 'network' | 'firewall' | 'vpn' | 'system';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'dashboard', label: 'Overzicht', icon: Activity },
@@ -34,6 +36,7 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'clients', label: 'Apparaten', icon: Laptop },
   { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
   { id: 'network', label: 'LAN & DHCP', icon: Server },
+  { id: 'firewall', label: 'Firewall & Poorten', icon: Flame },
   { id: 'vpn', label: 'VPN', icon: Shield },
   { id: 'system', label: 'Systeem', icon: Settings2 },
 ];
@@ -413,17 +416,26 @@ export default function App() {
                 onDeleteStaticLease={(mac) =>
                   runAction(`static-del-${mac}`, () => api.deleteStaticLease(mac))
                 }
+                onSaveVlanIptv={(payload) =>
+                  runAction('vlan-iptv', () => api.saveVlanIptv(payload))
+                }
+              />
+            )}
+            {tab === 'firewall' && (
+              <FirewallView
+                snapshot={snapshot}
+                busyKey={busyKey}
                 onAddPortForward={(payload) =>
                   runAction('pf-add', () => api.addPortForward(payload))
+                }
+                onEditPortForward={(payload) =>
+                  runAction(`pf-edit-${payload.index}`, () => api.editPortForward(payload))
                 }
                 onDeletePortForward={(index) =>
                   runAction(`pf-del-${index}`, () => api.deletePortForward(index))
                 }
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
-                }
-                onSaveVlanIptv={(payload) =>
-                  runAction('vlan-iptv', () => api.saveVlanIptv(payload))
                 }
               />
             )}

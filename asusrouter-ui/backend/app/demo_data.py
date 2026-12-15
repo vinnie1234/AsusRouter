@@ -7,10 +7,12 @@ from .models import (
     AddonsUsbInfo,
     AiProtectionInfo,
     BridgeInfo,
+    ChannelUsageBucket,
     ClientDevice,
     ConnectionInfo,
     DhcpDnsSettings,
     DhcpStaticLease,
+    HistoryOverviewResponse,
     KernelStats,
     MeshNode,
     PortForwardRule,
@@ -33,6 +35,8 @@ from .models import (
     VpnDirectorRule,
     VpnItem,
     WanInfo,
+    WifiNeighborNetwork,
+    WifiScanResponse,
     WifiTechBucket,
     WlanNetwork,
 )
@@ -493,3 +497,119 @@ class DemoRouterSimulator:
             f"{now} dnsmasq-dhcp[2104]: DHCPACK(br0) 192.168.50.45 f0:18:98:41:c3:02 MacBook-Pro",
             f"{now} wireguard: WGC1 handshake completed (11ms)",
         ]
+
+    def get_demo_history_overview(
+        self,
+        range_key: str,
+        base_traffic: TrafficOverview,
+        last_speedtest: SpeedTestResult | None,
+    ) -> HistoryOverviewResponse:
+        span_seconds = {
+            "live": 15 * 60,
+            "1h": 3600,
+            "6h": 6 * 3600,
+            "24h": 24 * 3600,
+            "7d": 7 * 24 * 3600,
+            "30d": 30 * 24 * 3600,
+        }.get(range_key, 3600)
+        scale = {
+            "live": 0.15,
+            "1h": 0.35,
+            "6h": 0.7,
+            "24h": 1.0,
+            "7d": 6.4,
+            "30d": 24.5,
+        }.get(range_key, 1.0)
+
+        n_pts = 72
+        now = datetime.now(timezone.utc)
+        pts: list[TelemetryPoint] = []
+        for i in range(n_pts, 0, -1):
+            ts = (now - timedelta(seconds=(i * span_seconds) / n_pts)).isoformat()
+            rx = round(max(14.0, 128 + math.sin(i / 5.5) * 62 + math.cos(i / 2.2) * 24), 2)
+            tx = round(max(4.0, 29 + math.cos(i / 6.0) * 12 + math.sin(i / 3.0) * 4), 2)
+            lat = round(8.0 + abs(math.sin(i / 4.5)) * 3.1, 1)
+            pts.append(
+                TelemetryPoint(
+                    timestamp=ts,
+                    rx_mbps=rx,
+                    tx_mbps=tx,
+                    cpu_percent=round(14 + abs(math.sin(i / 4.0)) * 19, 1),
+                    ram_percent=round(46.5 + math.sin(i / 8.0) * 1.8, 1),
+                    temp_cpu=round(66.2 + math.sin(i / 7.0) * 1.6, 1),
+                    clients_online=len(self.clients),
+                    latency_ms=lat,
+                    gateway_ms=0.9,
+                    google_ms=round(lat + 2.8, 1),
+                    microsoft_ms=round(lat + 6.1, 1),
+                    healthy=not (range_key in ("7d", "30d") and i == 41),
+                )
+            )
+
+        scaled_apps = [
+            TrafficAppEntry(
+                name=a.name,
+                category=a.category,
+                bytes_down=int(a.bytes_down * scale),
+                bytes_up=int(a.bytes_up * scale),
+                total_bytes=int(a.total_bytes * scale),
+                sessions=max(1, int(a.sessions * scale)),
+            )
+            for a in base_traffic.apps
+        ]
+        scaled_traffic = TrafficOverview(
+            source="demo",
+            total_down_bytes=sum(a.bytes_down for a in scaled_apps),
+            total_up_bytes=sum(a.bytes_up for a in scaled_apps),
+            apps=scaled_apps,
+        )
+        speedtests = [last_speedtest] if last_speedtest else []
+        rx_vals = [p.rx_mbps for p in pts]
+        tx_vals = [p.tx_mbps for p in pts]
+        lat_vals = [p.latency_ms for p in pts if p.latency_ms is not None]
+        return HistoryOverviewResponse(
+            range=range_key,
+            telemetry=pts,
+            traffic=scaled_traffic,
+            speedtests=speedtests,
+            avg_rx_mbps=round(sum(rx_vals) / len(rx_vals), 2),
+            peak_rx_mbps=round(max(rx_vals), 2),
+            avg_tx_mbps=round(sum(tx_vals) / len(tx_vals), 2),
+            peak_tx_mbps=round(max(tx_vals), 2),
+            avg_latency_ms=round(sum(lat_vals) / len(lat_vals), 1) if lat_vals else None,
+            uptime_pct=99.9 if range_key in ("7d", "30d") else 100.0,
+            samples_count=len(pts),
+        )
+
+    def get_demo_wifi_scan(self) -> WifiScanResponse:
+        neighbors = [
+            WifiNeighborNetwork(ssid="HomeNet_5G", bssid="04:D9:F5:FB:BA:1C", band="5GHz", channel=100, bandwidth_mhz=160, rssi=-38, noise_dbm=-94, security="WPA2/WPA3", standard="WiFi 6", is_own=True),
+            WifiNeighborNetwork(ssid="HomeNet_IoT", bssid="04:D9:F5:FB:BA:18", band="2.4GHz", channel=6, bandwidth_mhz=40, rssi=-41, noise_dbm=-91, security="WPA2", standard="WiFi 6", is_own=True),
+            WifiNeighborNetwork(ssid="Ziggo-74821", bssid="A8:4E:3F:12:88:10", band="2.4GHz", channel=1, bandwidth_mhz=20, rssi=-61, noise_dbm=-91, security="WPA2", standard="WiFi 5", is_own=False),
+            WifiNeighborNetwork(ssid="KPN-Glasvezel-24", bssid="C4:27:95:40:11:22", band="2.4GHz", channel=6, bandwidth_mhz=20, rssi=-69, noise_dbm=-91, security="WPA2/WPA3", standard="WiFi 6", is_own=False),
+            WifiNeighborNetwork(ssid="FRITZ!Box 7590", bssid="DC:39:6F:88:91:04", band="2.4GHz", channel=1, bandwidth_mhz=20, rssi=-74, noise_dbm=-91, security="WPA2", standard="WiFi 4", is_own=False),
+            WifiNeighborNetwork(ssid="Odido-WiFi-Buren", bssid="1C:B0:44:72:09:FE", band="2.4GHz", channel=6, bandwidth_mhz=20, rssi=-78, noise_dbm=-91, security="WPA2", standard="WiFi 5", is_own=False),
+            WifiNeighborNetwork(ssid="KPN-Glasvezel-5G", bssid="C4:27:95:40:11:24", band="5GHz", channel=36, bandwidth_mhz=80, rssi=-67, noise_dbm=-94, security="WPA2/WPA3", standard="WiFi 6", is_own=False),
+            WifiNeighborNetwork(ssid="Ziggo-74821-5G", bssid="A8:4E:3F:12:88:12", band="5GHz", channel=36, bandwidth_mhz=80, rssi=-71, noise_dbm=-94, security="WPA2", standard="WiFi 5", is_own=False),
+            WifiNeighborNetwork(ssid="DeltaFiber-Home", bssid="E8:9F:80:33:14:7A", band="5GHz", channel=48, bandwidth_mhz=80, rssi=-79, noise_dbm=-94, security="WPA2", standard="WiFi 6", is_own=False),
+            WifiNeighborNetwork(ssid="TP-Link_A4F2_5G", bssid="50:C7:BF:A4:F2:01", band="5GHz", channel=52, bandwidth_mhz=80, rssi=-83, noise_dbm=-94, security="WPA2", standard="WiFi 5", is_own=False),
+        ]
+        buckets = []
+        for ch in range(1, 14):
+            direct = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own and n.channel == ch]
+            overlap = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own and abs(n.channel - ch) <= 2]
+            own = next((n.ssid for n in neighbors if n.band == "2.4GHz" and n.is_own and n.channel == ch), None)
+            penalty = sum(max(8, 110 + n.rssi) // (1 + abs(n.channel - ch)) for n in overlap)
+            buckets.append(ChannelUsageBucket(band="2.4GHz", channel=ch, networks_count=len(direct), max_rssi=max((n.rssi for n in direct), default=None), own_ssid=own, score=max(0, 100 - penalty)))
+        for ch in (36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 132, 136, 140):
+            direct = [n for n in neighbors if n.band == "5GHz" and not n.is_own and n.channel == ch]
+            own = next((n.ssid for n in neighbors if n.band == "5GHz" and n.is_own and n.channel == ch), None)
+            penalty = sum(max(10, 110 + n.rssi) for n in direct)
+            buckets.append(ChannelUsageBucket(band="5GHz", channel=ch, networks_count=len(direct), max_rssi=max((n.rssi for n in direct), default=None), own_ssid=own, score=max(0, 100 - penalty)))
+        return WifiScanResponse(
+            scanned_at=datetime.now(timezone.utc).isoformat(),
+            neighbors=neighbors,
+            channel_usage=buckets,
+            recommended_2g=11,
+            recommended_5g=100,
+        )

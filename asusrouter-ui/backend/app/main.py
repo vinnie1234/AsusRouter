@@ -16,9 +16,11 @@ from .models import (
     ClientRenameRequest,
     DhcpDnsUpdateRequest,
     FirmwareStatus,
+    HistoryOverviewResponse,
     LedActionRequest,
     PortForwardAddRequest,
     PortForwardDeleteRequest,
+    PortForwardEditRequest,
     RouterSnapshot,
     SecurityUpdateRequest,
     ServiceRestartRequest,
@@ -28,6 +30,7 @@ from .models import (
     SystemConfigUpdateRequest,
     VlanIptvUpdateRequest,
     VpnActionRequest,
+    WifiScanResponse,
     WlanActionRequest,
     WlanEditRequest,
     WolRequest,
@@ -114,9 +117,33 @@ async def sse_stream() -> StreamingResponse:
 
 
 @app.get("/api/clients/{mac}/live", response_model=ClientLiveDetail)
-async def get_client_live(mac: str) -> ClientLiveDetail:
+async def get_client_live(
+    mac: str,
+    range_key: str = Query(default="24h", alias="range"),
+) -> ClientLiveDetail:
     try:
-        return await router_service.get_client_live_details(mac)
+        return await router_service.get_client_live_details(mac, range_key=range_key)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/history/overview", response_model=HistoryOverviewResponse)
+async def get_history_overview(range_key: str = Query(default="1h", alias="range")) -> HistoryOverviewResponse:
+    try:
+        return await router_service.get_history_overview(range_key)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/wifi/scan", response_model=WifiScanResponse | None)
+async def get_last_wifi_scan() -> WifiScanResponse | None:
+    return router_service.get_last_wifi_scan()
+
+
+@app.post("/api/wifi/scan", response_model=WifiScanResponse)
+async def run_wifi_scan() -> WifiScanResponse:
+    try:
+        return await router_service.scan_wifi_neighbors()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -264,6 +291,14 @@ async def settings_port_forward_add(payload: PortForwardAddRequest) -> ActionRes
 async def settings_port_forward_delete(payload: PortForwardDeleteRequest) -> ActionResponse:
     try:
         return await router_service.delete_port_forward(payload.index)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/port-forward/edit", response_model=ActionResponse)
+async def settings_port_forward_edit(payload: PortForwardEditRequest) -> ActionResponse:
+    try:
+        return await router_service.edit_port_forward(payload)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -50,10 +50,55 @@ class TrafficAppEntry(BaseModel):
 
 
 class TrafficOverview(BaseModel):
-    source: Literal["bwdpi", "conntrack", "demo"] = "conntrack"
+    source: Literal["bwdpi", "conntrack", "estimated", "demo"] = "conntrack"
     total_down_bytes: int = 0
     total_up_bytes: int = 0
     apps: list[TrafficAppEntry] = Field(default_factory=list)
+
+
+class HistoryOverviewResponse(BaseModel):
+    range: str = "1h"
+    telemetry: list[TelemetryPoint] = Field(default_factory=list)
+    traffic: TrafficOverview = Field(default_factory=TrafficOverview)
+    speedtests: list[SpeedTestResult] = Field(default_factory=list)
+    avg_rx_mbps: float = 0.0
+    peak_rx_mbps: float = 0.0
+    avg_tx_mbps: float = 0.0
+    peak_tx_mbps: float = 0.0
+    avg_latency_ms: float | None = None
+    uptime_pct: float = 100.0
+    samples_count: int = 0
+
+
+class WifiNeighborNetwork(BaseModel):
+    ssid: str = "<Verborgen>"
+    bssid: str
+    band: Literal["2.4GHz", "5GHz", "6GHz"]
+    channel: int
+    bandwidth_mhz: int = 20
+    rssi: int
+    noise_dbm: int | None = None
+    security: str = "WPA2"
+    standard: str = "WiFi 5"
+    is_own: bool = False
+
+
+class ChannelUsageBucket(BaseModel):
+    band: Literal["2.4GHz", "5GHz"]
+    channel: int
+    networks_count: int = 0
+    max_rssi: int | None = None
+    own_ssid: str | None = None
+    score: int = 100
+
+
+class WifiScanResponse(BaseModel):
+    scanned_at: str
+    neighbors: list[WifiNeighborNetwork] = Field(default_factory=list)
+    channel_usage: list[ChannelUsageBucket] = Field(default_factory=list)
+    recommended_2g: int = 1
+    recommended_5g: int = 36
+    note: str | None = None
 
 
 class WifiTechBucket(BaseModel):
@@ -508,6 +553,15 @@ class PortForwardAddRequest(BaseModel):
 
 class PortForwardDeleteRequest(BaseModel):
     index: int = Field(ge=0)
+
+
+class PortForwardEditRequest(BaseModel):
+    index: int = Field(ge=0)
+    name: str
+    protocol: Literal["TCP", "UDP", "BOTH"] = "TCP"
+    external_port: str
+    internal_ip: str
+    internal_port: str
 
 
 class SecurityUpdateRequest(BaseModel):

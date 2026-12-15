@@ -19,6 +19,7 @@ from .models import (
     ActionResponse,
     AddonsUsbInfo,
     AiProtectionInfo,
+    ChannelUsageBucket,
     ClientConnectionEntry,
     ClientDestinationHistory,
     ClientDevice,
@@ -29,9 +30,11 @@ from .models import (
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
     FirmwareStatus,
+    HistoryOverviewResponse,
     KernelStats,
     MeshNode,
     PortForwardAddRequest,
+    PortForwardEditRequest,
     PortForwardRule,
     RadioStatus,
     RouterSettingsBundle,
@@ -47,6 +50,8 @@ from .models import (
     VlanIptvUpdateRequest,
     VpnItem,
     WanInfo,
+    WifiNeighborNetwork,
+    WifiScanResponse,
     WifiTechBucket,
     WlanEditRequest,
     WlanNetwork,
@@ -151,7 +156,9 @@ class RouterService:
         self._client_memory: dict[str, dict[str, Any]] = {}
         self._last_heavy_fetch: float = 0.0
         self._last_conntrack_sample: float = 0.0
+        self._last_conntrack_dt: float = 30.0
         self._heavy_cache: dict[str, Any] = {}
+        self._last_wifi_scan: Optional[WifiScanResponse] = None
 
     @property
     def is_demo_mode(self) -> bool:
@@ -471,9 +478,10 @@ class RouterService:
         )
         self.history.record_clients_snapshot(clients, mono_now)
         if self.config.ssh_enabled and (mono_now - self._last_conntrack_sample) >= 30.0:
+            dt = min(120.0, max(10.0, mono_now - self._last_conntrack_sample)) if self._last_conntrack_sample > 0 else 30.0
             self._last_conntrack_sample = mono_now
-            ip_to_mac = {c.ip: c.mac for c in clients if c.online and c.ip and c.ip != "—"}
-            asyncio.create_task(self._sample_conntrack_bg(ip_to_mac))
+            self._last_conntrack_dt = dt
+            asyncio.create_task(self._sample_conntrack_bg(clients, wan_info.rx_mbps, wan_info.tx_mbps, dt))
         wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
@@ -1132,15 +1140,88 @@ class RouterService:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om Merlin syslog te bekijken.")
         return await self.ssh.get_syslog(lines=lines)
 
-    async def _sample_conntrack_bg(self, ip_to_mac: dict[str, str]) -> None:
+    async def _sample_conntrack_bg(
+        self,
+        clients: list[ClientDevice],
+        wan_rx_mbps: float,
+        wan_tx_mbps: float,
+        dt_seconds: float,
+    ) -> None:
         try:
+            online_clients = [c for c in clients if c.online and c.ip and c.ip != "—"]
+            ip_to_client = {c.ip: c for c in online_clients}
+            ip_to_mac = {c.ip: c.mac for c in online_clients}
             grouped = await self.ssh.sample_lan_conntrack(ip_to_mac)
+            if not grouped:
+                return
+
+            active_client_count = max(1, len(grouped))
+            wan_rx_bytes = max(0, int(wan_rx_mbps * 125_000 * dt_seconds))
+            wan_tx_bytes = max(0, int(wan_tx_mbps * 125_000 * dt_seconds))
+
             for mac, entries in grouped.items():
-                self.history.record_destinations(mac, entries)
+                has_kernel_bytes = any(((e.bytes_down or 0) + (e.bytes_up or 0)) > 0 for e in entries)
+                if has_kernel_bytes:
+                    self.history.record_destinations(mac, entries, accumulate_bytes=False)
+                    continue
+
+                # Hardware offload (Runner/Flow Cache) often masks kernel conntrack byte counters:
+                # distribute measured client/WAN delta traffic proportionally over external active sessions.
+                ext_entries = [
+                    e
+                    for e in entries
+                    if e.dst_ip
+                    and not e.dst_ip.startswith(("192.168.", "10.", "127.", "224.", "239.", "255."))
+                ]
+                if not ext_entries:
+                    self.history.record_destinations(mac, entries, accumulate_bytes=False)
+                    continue
+
+                client_obj = next((c for c in ip_to_client.values() if c.mac == mac), None)
+                if client_obj and (client_obj.rx_mbps > 0 or client_obj.tx_mbps > 0):
+                    c_down = int(client_obj.rx_mbps * 125_000 * dt_seconds)
+                    c_up = int(client_obj.tx_mbps * 125_000 * dt_seconds)
+                else:
+                    c_down = wan_rx_bytes // active_client_count
+                    c_up = wan_tx_bytes // active_client_count
+
+                # Baseline minimum so active sessions reflect ongoing traffic even between WAN rate bursts
+                c_down = max(c_down, len(ext_entries) * 4096)
+                c_up = max(c_up, len(ext_entries) * 1024)
+
+                weights = [3 if e.state in ("ESTABLISHED", "ASSURED") else 1 for e in ext_entries]
+                total_w = max(1, sum(weights))
+                for e, w in zip(ext_entries, weights):
+                    e.bytes_down = max(512, (c_down * w) // total_w)
+                    e.bytes_up = max(256, (c_up * w) // total_w)
+
+                self.history.record_destinations(mac, entries, accumulate_bytes=True)
         except Exception as exc:
             logger.debug("Background conntrack sample skipped: %s", exc)
 
-    async def get_client_live_details(self, mac: str) -> ClientLiveDetail:
+    async def get_history_overview(self, range_key: str = "1h") -> HistoryOverviewResponse:
+        if self.is_demo_mode:
+            snap = await self.get_snapshot()
+            return self.demo.get_demo_history_overview(range_key, snap.traffic, snap.last_speedtest)
+        return self.history.get_history_overview(range_key)
+
+    async def scan_wifi_neighbors(self) -> WifiScanResponse:
+        if self.is_demo_mode:
+            res = self.demo.get_demo_wifi_scan()
+            self._last_wifi_scan = res
+            return res
+        snap = await self.get_snapshot()
+        own_ssids = {w.ssid for w in snap.wlans if w.ssid}
+        res = await self.ssh.scan_wifi_neighbors(own_ssids=own_ssids)
+        self._last_wifi_scan = res
+        return res
+
+    def get_last_wifi_scan(self) -> WifiScanResponse | None:
+        if self.is_demo_mode and self._last_wifi_scan is None:
+            self._last_wifi_scan = self.demo.get_demo_wifi_scan()
+        return self._last_wifi_scan
+
+    async def get_client_live_details(self, mac: str, range_key: str = "24h") -> ClientLiveDetail:
         snap = await self.get_snapshot()
         target = next((c for c in snap.clients if c.mac.upper() == mac.upper()), None)
         ip = target.ip if target else "—"
@@ -1208,7 +1289,7 @@ class RouterService:
                 ssh_used=True,
             )
 
-        events, samples, dest_hist = self.history.get_client_history(mac)
+        events, samples, dest_hist = self.history.get_client_history(mac, range_key=range_key)
         if not self.config.ssh_enabled:
             return ClientLiveDetail(
                 mac=mac.upper(),
@@ -1223,8 +1304,9 @@ class RouterService:
         try:
             detail = await self.ssh.get_client_live_details(mac, ip)
             if detail.active_connections:
-                self.history.record_destinations(mac, detail.active_connections)
-                events, samples, dest_hist = self.history.get_client_history(mac)
+                has_bytes = any(((e.bytes_down or 0) + (e.bytes_up or 0)) > 0 for e in detail.active_connections)
+                self.history.record_destinations(mac, detail.active_connections, accumulate_bytes=not has_bytes)
+                events, samples, dest_hist = self.history.get_client_history(mac, range_key=range_key)
             detail.events = events
             detail.samples = samples
             detail.destination_history = dest_hist
@@ -1499,6 +1581,24 @@ class RouterService:
         await self.ssh.delete_port_forward(index)
         await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Port forward verwijderd")
+
+    async def edit_port_forward(self, req: PortForwardEditRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            if 0 <= req.index < len(self.demo.port_forwards):
+                self.demo.port_forwards[req.index] = PortForwardRule(
+                    name=req.name,
+                    protocol=req.protocol,
+                    external_port=req.external_port,
+                    internal_ip=req.internal_ip,
+                    internal_port=req.internal_port,
+                    enabled=True,
+                )
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Port forward '{req.name}' bijgewerkt (demo)")
+
+        await self.ssh.edit_port_forward(req)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message=f"Port forward '{req.name}' bijgewerkt en firewall herstart")
 
     async def update_security(self, req: SecurityUpdateRequest) -> ActionResponse:
         if self.is_demo_mode:

@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowUpRight, Gauge, Play, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Activity, ArrowDownLeft, ArrowUpRight, Clock, Gauge, Play, Search } from 'lucide-react';
+import { api } from '../api';
 import { DonutChart } from '../components/DonutChart';
+import { TimeRangePicker } from '../components/TimeRangePicker';
 import { UniFiChart } from '../components/UniFiChart';
 import { Badge, Card } from '../components/UiPrimitives';
-import type { RouterSnapshot } from '../types';
+import type { HistoryOverviewResponse, RouterSnapshot, TimeRangeKey } from '../types';
 
 const PALETTE = ['#38BDF8', '#10B981', '#F59E0B', '#A78BFA', '#FB7185', '#60A5FA'];
 
@@ -27,7 +29,40 @@ export function TrafficView({
   onSelectClient: (mac: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const { traffic, telemetry, wan, clients, last_speedtest } = snapshot;
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>('24h');
+  const [historyData, setHistoryData] = useState<HistoryOverviewResponse | null>(null);
+  const { traffic: liveTraffic, telemetry: liveTelemetry, wan, clients, last_speedtest } = snapshot;
+
+  useEffect(() => {
+    if (timeRange === 'live') {
+      setHistoryData(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      api
+        .getHistoryOverview(timeRange)
+        .then((res) => {
+          if (!cancelled) setHistoryData(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [timeRange]);
+
+  const telemetry =
+    timeRange !== 'live' && historyData && historyData.telemetry.length > 0
+      ? historyData.telemetry
+      : liveTelemetry;
+  const traffic =
+    timeRange !== 'live' && historyData && historyData.traffic.apps.length > 0
+      ? historyData.traffic
+      : liveTraffic;
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -44,10 +79,39 @@ export function TrafficView({
   }));
 
   const labels = telemetry.map((t) => t.timestamp);
+  const healthPoints = telemetry.slice(-36);
+  const speedtests =
+    timeRange !== 'live' && historyData && historyData.speedtests.length > 0
+      ? historyData.speedtests
+      : last_speedtest
+        ? [last_speedtest]
+        : [];
 
   return (
     <div className="space-y-5">
-      {/* Top Row: Multi-provider Latency Graph + Speed Test */}
+      {/* Global Time Window Bar */}
+      <Card className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <Clock className="h-4 w-4 text-sky-400" />
+          <span className="font-semibold text-white">Tijdvak voor alle statistieken</span>
+          {historyData && timeRange !== 'live' && (
+            <div className="flex flex-wrap gap-2 text-[11px] text-slate-300">
+              <Badge tone="sky">
+                Gem. ↓ {historyData.avg_rx_mbps} Mbps (piek {historyData.peak_rx_mbps} Mbps)
+              </Badge>
+              <Badge tone="emerald">
+                Gem. Latency {historyData.avg_latency_ms ?? wan.latency_ms ?? '—'} ms
+              </Badge>
+              <Badge tone={historyData.uptime_pct >= 99 ? 'emerald' : 'amber'}>
+                Internet Health {historyData.uptime_pct}%
+              </Badge>
+            </div>
+          )}
+        </div>
+        <TimeRangePicker value={timeRange} onChange={setTimeRange} />
+      </Card>
+
+      {/* Top Row: Multi-provider Latency + Internet Health + Speed Test */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card className="p-5 xl:col-span-2">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -63,8 +127,22 @@ export function TrafficView({
               <Badge tone="amber">Cloudflare: {wan.latency_ms ?? '—'} ms</Badge>
             </div>
           </div>
+          <div className="mb-3 flex gap-0.5">
+            {(healthPoints.length ? healthPoints : [{ healthy: true, latency_ms: 0 }]).map((pt, i) => (
+              <span
+                key={i}
+                className={`h-2 flex-1 rounded-xs ${
+                  pt.healthy === false
+                    ? 'bg-rose-500'
+                    : (pt.latency_ms ?? 0) > 45
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                }`}
+              />
+            ))}
+          </div>
           <UniFiChart
-            height={210}
+            height={200}
             labels={labels}
             unit=" ms"
             series={[
@@ -121,14 +199,59 @@ export function TrafficView({
                 </span>
               </div>
             </div>
+            {speedtests.length > 1 && (
+              <div className="mt-3 max-h-24 space-y-1 overflow-auto text-[11px] text-slate-400">
+                {speedtests.slice(0, 5).map((st, idx) => (
+                  <div key={idx} className="flex justify-between rounded bg-slate-900/60 px-2.5 py-1">
+                    <span>{new Date(st.timestamp).toLocaleString('nl-NL')}</span>
+                    <span className="tabular-nums text-slate-200">
+                      ↓ {st.download_mbps} · ↑ {st.upload_mbps} Mbps
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <div className="mt-3 text-[11px] text-slate-500">
             {last_speedtest
-              ? `Gemeten op ${new Date(last_speedtest.timestamp).toLocaleString('nl-NL')} (${last_speedtest.server})`
+              ? `Laatst gemeten: ${new Date(last_speedtest.timestamp).toLocaleString('nl-NL')} (${last_speedtest.server})`
               : 'Klik op Run Now om je echte WAN-snelheid te meten.'}
           </div>
         </Card>
       </div>
+
+      {/* WAN Activity Graph for Selected Time Range */}
+      <Card className="p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-sky-400" />
+            <h2 className="text-base font-semibold text-white">
+              Internet Activity ({timeRange === 'live' ? 'Live' : timeRange})
+            </h2>
+          </div>
+          <div className="flex items-center gap-3 tabular-nums text-xs">
+            <span className="text-sky-300">
+              <ArrowDownLeft className="mr-0.5 inline h-3.5 w-3.5" />
+              {wan.total_rx_gb.toFixed(1)} GB totaal
+            </span>
+            <span className="text-purple-300">
+              <ArrowUpRight className="mr-0.5 inline h-3.5 w-3.5" />
+              {wan.total_tx_gb.toFixed(1)} GB totaal
+            </span>
+          </div>
+        </div>
+        <UniFiChart
+          height={210}
+          labels={labels}
+          unit=" Mbps"
+          barValues={telemetry.map((t) => t.clients_online)}
+          barLabel="Clients"
+          series={[
+            { label: 'Download', color: '#38BDF8', values: telemetry.map((t) => t.rx_mbps) },
+            { label: 'Upload', color: '#A78BFA', values: telemetry.map((t) => t.tx_mbps) },
+          ]}
+        />
+      </Card>
 
       {/* Full Traffic Identification Breakdown */}
       <Card className="p-5">
@@ -139,7 +262,11 @@ export function TrafficView({
               Traffic Identification — Alle Diensten & Apps
             </h2>
             <Badge tone={traffic.source === 'bwdpi' ? 'emerald' : 'sky'}>
-              {traffic.source === 'bwdpi' ? 'ASUS DPI' : 'Live Conntrack'}
+              {traffic.source === 'bwdpi'
+                ? 'ASUS DPI'
+                : traffic.source === 'demo'
+                  ? 'Demo'
+                  : 'Conntrack + Live WAN'}
             </Badge>
           </div>
           <div className="relative w-full sm:w-64">
@@ -164,7 +291,11 @@ export function TrafficView({
                   ? formatTrafficBytes(traffic.total_down_bytes + traffic.total_up_bytes)
                   : `${traffic.apps.reduce((a, b) => a + b.sessions, 0)}`
               }
-              centerLabel="Totaal Verkeer"
+              centerLabel={
+                traffic.total_down_bytes + traffic.total_up_bytes > 0
+                  ? 'Totaal Verkeer'
+                  : 'Sessies'
+              }
             />
             <div className="mt-4 flex gap-4 tabular-nums text-xs">
               <span className="text-sky-300">
@@ -204,13 +335,13 @@ export function TrafficView({
                     </td>
                     <td className="py-2.5 pr-3 text-slate-400">{app.category}</td>
                     <td className="py-2.5 text-right tabular-nums text-sky-300">
-                      {app.bytes_down > 0 ? formatTrafficBytes(app.bytes_down) : '—'}
+                      {formatTrafficBytes(app.bytes_down)}
                     </td>
                     <td className="py-2.5 text-right tabular-nums text-purple-300">
-                      {app.bytes_up > 0 ? formatTrafficBytes(app.bytes_up) : '—'}
+                      {formatTrafficBytes(app.bytes_up)}
                     </td>
                     <td className="py-2.5 text-right tabular-nums font-semibold text-white">
-                      {app.total_bytes > 0 ? formatTrafficBytes(app.total_bytes) : '—'}
+                      {formatTrafficBytes(app.total_bytes)}
                     </td>
                     <td className="py-2.5 text-right tabular-nums text-slate-300">
                       {app.sessions}×

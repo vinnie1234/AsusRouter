@@ -15,8 +15,9 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { AreaChart } from './AreaChart';
+import { TimeRangePicker } from './TimeRangePicker';
 import { Badge, Card, SignalBars } from './UiPrimitives';
-import type { ClientDevice, ClientLiveDetail } from '../types';
+import type { ClientDevice, ClientLiveDetail, TimeRangeKey } from '../types';
 
 function formatBytes(bytes: number | null | undefined): string | null {
   if (bytes === null || bytes === undefined || bytes <= 0) return null;
@@ -46,6 +47,7 @@ export function ClientDetailDrawer({
 }) {
   const [live, setLive] = useState<ClientLiveDetail | null>(null);
   const [subTab, setSubTab] = useState<'sessions' | 'destinations' | 'timeline'>('sessions');
+  const [range, setRange] = useState<TimeRangeKey>('24h');
   const [editName, setEditName] = useState(client.name);
   const [editIp, setEditIp] = useState(client.ip !== '—' ? client.ip : '');
 
@@ -58,7 +60,7 @@ export function ClientDetailDrawer({
     let cancelled = false;
     const load = () => {
       api
-        .getClientLive(client.mac)
+        .getClientLive(client.mac, range)
         .then((res) => {
           if (!cancelled) setLive(res);
         })
@@ -70,7 +72,7 @@ export function ClientDetailDrawer({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [client.mac]);
+  }, [client.mac, range]);
 
   const phyLabel =
     client.tx_rate_mbps || client.rx_rate_mbps
@@ -260,9 +262,12 @@ export function ClientDetailDrawer({
                   Tijdlijn ({live?.events.length ?? 0})
                 </button>
               </div>
-              <Badge tone={live?.ssh_used ? 'emerald' : 'neutral'}>
-                {live?.ssh_used ? 'Live Conntrack' : 'SSH vereist'}
-              </Badge>
+              <div className="flex items-center gap-2">
+                <TimeRangePicker value={range} onChange={setRange} includeLive={false} compact />
+                <Badge tone={live?.ssh_used ? 'emerald' : 'neutral'}>
+                  {live?.ssh_used ? 'Live Conntrack' : 'SSH vereist'}
+                </Badge>
+              </div>
             </div>
 
             {live?.note && <p className="mb-2 text-xs text-slate-400">{live.note}</p>}

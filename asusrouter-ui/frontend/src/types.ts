@@ -43,11 +43,58 @@ export interface TrafficAppEntry {
   sessions: number;
 }
 
+export type TimeRangeKey = 'live' | '1h' | '6h' | '24h' | '7d' | '30d';
+
 export interface TrafficOverview {
-  source: 'bwdpi' | 'conntrack' | 'demo';
+  source: 'bwdpi' | 'conntrack' | 'estimated' | 'demo';
   total_down_bytes: number;
   total_up_bytes: number;
   apps: TrafficAppEntry[];
+}
+
+export interface HistoryOverviewResponse {
+  range: TimeRangeKey;
+  telemetry: TelemetryPoint[];
+  traffic: TrafficOverview;
+  speedtests: SpeedTestResult[];
+  avg_rx_mbps: number;
+  peak_rx_mbps: number;
+  avg_tx_mbps: number;
+  peak_tx_mbps: number;
+  avg_latency_ms: number | null;
+  uptime_pct: number;
+  samples_count: number;
+}
+
+export interface WifiNeighborNetwork {
+  ssid: string;
+  bssid: string;
+  band: '2.4GHz' | '5GHz' | '6GHz';
+  channel: number;
+  bandwidth_mhz: number;
+  rssi: number;
+  noise_dbm: number | null;
+  security: string;
+  standard: string;
+  is_own: boolean;
+}
+
+export interface ChannelUsageBucket {
+  band: '2.4GHz' | '5GHz';
+  channel: number;
+  networks_count: number;
+  max_rssi: number | null;
+  own_ssid: string | null;
+  score: number;
+}
+
+export interface WifiScanResponse {
+  scanned_at: string;
+  neighbors: WifiNeighborNetwork[];
+  channel_usage: ChannelUsageBucket[];
+  recommended_2g: number;
+  recommended_5g: number;
+  note?: string | null;
 }
 
 export interface WifiTechBucket {

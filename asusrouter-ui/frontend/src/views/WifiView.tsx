@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { Copy, Eye, EyeOff, Pencil, QrCode, Radio, Users, Wifi } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Copy, Eye, EyeOff, Pencil, QrCode, Radar, Radio, Sparkles, Users, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
-import type { WlanNetwork } from '../types';
+import { api } from '../api';
+import { Badge, Card, SignalBars, ToggleSwitch } from '../components/UiPrimitives';
+import type { WifiScanResponse, WlanNetwork } from '../types';
 
 function buildWifiQrPayload(wlan: WlanNetwork): string {
   const esc = (s: string) => s.replace(/([\\;,:"])/g, '\\$1');
@@ -37,6 +38,43 @@ export function WifiView({
   const [editHidden, setEditHidden] = useState(false);
   const [editChannel, setEditChannel] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [scanData, setScanData] = useState<WifiScanResponse | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanBand, setScanBand] = useState<'all' | '2.4GHz' | '5GHz'>('all');
+
+  useEffect(() => {
+    api
+      .getWifiScan()
+      .then((res) => {
+        if (res) setScanData(res);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleRunScan = async () => {
+    setScanning(true);
+    setScanError(null);
+    try {
+      const res = await api.runWifiScan();
+      setScanData(res);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Wi-Fi scan mislukt');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const applyRecommendedChannel = (band: '2.4GHz' | '5GHz', channel: number) => {
+    const target = mainWlans.find((w) => w.band === band);
+    if (!target) return;
+    onEditWlan({
+      id: target.id,
+      ssid: target.ssid,
+      hidden: target.hidden,
+      channel,
+    });
+  };
 
   const mainWlans = wlans.filter((w) => !w.is_guest);
   const guestWlans = wlans.filter((w) => w.is_guest);
@@ -185,6 +223,222 @@ export function WifiView({
           )}
         </div>
       </div>
+
+      {/* Wi-Fi Neighborhood Scanner & Channel Analysis */}
+      <Card className="p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Radar className="h-4 w-4 text-sky-400" />
+            <div>
+              <h2 className="text-base font-semibold text-white">
+                Wi-Fi Buurtscan & Kanaalvergelijking
+              </h2>
+              <p className="text-xs text-slate-400">
+                Scan alle Wi-Fi netwerken in de buurt om drukke kanalen te zien en het beste kanaal te kiezen.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {scanData && (
+              <div className="flex rounded-xl border border-slate-800 bg-slate-900/70 p-0.5 text-xs">
+                {(['all', '2.4GHz', '5GHz'] as const).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setScanBand(b)}
+                    className={`cursor-pointer rounded-lg px-2.5 py-1 font-medium transition ${
+                      scanBand === b ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {b === 'all' ? 'Alle' : b}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={!sshReady || scanning}
+              onClick={handleRunScan}
+              className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
+            >
+              <Radar className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
+              {scanning ? 'Buurt scannen (±4s)...' : 'Scan Buurt Wi-Fi'}
+            </button>
+          </div>
+        </div>
+
+        {!sshReady && (
+          <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+            Zet LAN-only SSH aan in App-configuratie om de RT-AX88U radio&apos;s buurnetwerken te laten scannen.
+          </div>
+        )}
+
+        {scanError && (
+          <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+            {scanError}
+          </div>
+        )}
+
+        {scanData ? (
+          <div className="space-y-5">
+            {/* Recommendations & Channel Bars */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {(['2.4GHz', '5GHz'] as const)
+                .filter((b) => scanBand === 'all' || scanBand === b)
+                .map((band) => {
+                  const buckets = scanData.channel_usage.filter((u) => u.band === band);
+                  const recChannel = band === '2.4GHz' ? scanData.recommended_2g : scanData.recommended_5g;
+                  const ownWlan = mainWlans.find((w) => w.band === band);
+                  return (
+                    <div
+                      key={band}
+                      className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs"
+                    >
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge tone={band === '5GHz' ? 'sky' : 'amber'}>{band}</Badge>
+                          <span className="font-semibold text-white">Kanaalbezetting</span>
+                          {ownWlan?.channel ? (
+                            <span className="text-[11px] text-slate-400">
+                              Jouw kanaal: <strong className="text-sky-300">{ownWlan.channel}</strong>
+                            </span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!sshReady || !ownWlan}
+                          onClick={() => applyRecommendedChannel(band, recChannel)}
+                          className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Beste kanaal: {recChannel}
+                        </button>
+                      </div>
+
+                      <div className="flex items-end gap-1.5 pt-2">
+                        {buckets.map((b) => {
+                          const congestion = Math.max(8, 100 - b.score);
+                          const isOwn = Boolean(b.own_ssid) || ownWlan?.channel === b.channel;
+                          const isRec = b.channel === recChannel;
+                          return (
+                            <div
+                              key={`${band}-${b.channel}`}
+                              title={`Kanaal ${b.channel}: ${b.networks_count} buurnetwerken · Score ${b.score}/100${b.max_rssi ? ` · Sterkste ${b.max_rssi} dBm` : ''}`}
+                              className="flex flex-1 flex-col items-center gap-1"
+                            >
+                              <span className="tabular-nums text-[9px] text-slate-500">
+                                {b.networks_count > 0 ? `${b.networks_count}x` : ''}
+                              </span>
+                              <div className="flex h-16 w-full items-end rounded-md bg-slate-950/80 p-0.5">
+                                <div
+                                  className={`w-full rounded-sm transition-all ${
+                                    isOwn
+                                      ? 'bg-sky-400'
+                                      : isRec
+                                        ? 'bg-emerald-400'
+                                        : b.networks_count >= 3
+                                          ? 'bg-rose-400/80'
+                                          : b.networks_count >= 1
+                                            ? 'bg-amber-400/80'
+                                            : 'bg-slate-700/60'
+                                  }`}
+                                  style={{ height: `${congestion}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`tabular-nums text-[10px] font-medium ${
+                                  isOwn
+                                    ? 'text-sky-300'
+                                    : isRec
+                                      ? 'text-emerald-300'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {b.channel}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="mt-2.5 flex items-center gap-4 text-[10px] text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-sky-400" /> Jouw kanaal
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-emerald-400" /> Aanbevolen rustigst
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-rose-400" /> Druk bezet
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            {/* Neighbors Table */}
+            <div className="overflow-x-auto">
+              <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Gevonden netwerken (
+                  {
+                    scanData.neighbors.filter((n) => scanBand === 'all' || n.band === scanBand)
+                      .length
+                  }
+                  )
+                </span>
+                <span>Laatst gescand: {new Date(scanData.scanned_at).toLocaleTimeString('nl-NL')}</span>
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
+                  <tr>
+                    <th className="py-2 pr-3">Netwerk (SSID)</th>
+                    <th className="py-2 pr-3">Band</th>
+                    <th className="py-2 pr-3">Kanaal</th>
+                    <th className="py-2 pr-3">Signaal (Bereik)</th>
+                    <th className="py-2 pr-3">Standaard</th>
+                    <th className="py-2">Beveiliging</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {scanData.neighbors
+                    .filter((n) => scanBand === 'all' || n.band === scanBand)
+                    .map((n) => (
+                      <tr
+                        key={`${n.band}-${n.bssid}`}
+                        className={n.is_own ? 'bg-sky-500/10' : 'hover:bg-slate-900/40'}
+                      >
+                        <td className="py-2 pr-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-white">{n.ssid}</span>
+                            {n.is_own && <Badge tone="sky">Jouw router</Badge>}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-500">{n.bssid}</div>
+                        </td>
+                        <td className="py-2 pr-3">
+                          <Badge tone={n.band === '5GHz' ? 'sky' : 'amber'}>{n.band}</Badge>
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums text-slate-200">
+                          Ch {n.channel} <span className="text-slate-500">({n.bandwidth_mhz} MHz)</span>
+                        </td>
+                        <td className="py-2 pr-3">
+                          <SignalBars rssi={n.rssi} />
+                        </td>
+                        <td className="py-2 pr-3 text-slate-300">{n.standard}</td>
+                        <td className="py-2 text-slate-300">{n.security}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+            Klik op <strong className="text-white">Scan Buurt Wi-Fi</strong> om netwerken in de omgeving, signaalsterkte en kanaaldrukte te bekijken.
+          </div>
+        )}
+      </Card>
 
       {/* Edit Wi-Fi Modal */}
       {editTarget && (

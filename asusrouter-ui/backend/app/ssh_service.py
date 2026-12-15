@@ -28,6 +28,7 @@ from .models import (
     AddonsUsbInfo,
     AiProtectionInfo,
     BridgeInfo,
+    ChannelUsageBucket,
     ClientConnectionEntry,
     ClientLiveDetail,
     DhcpDnsSettings,
@@ -35,6 +36,7 @@ from .models import (
     DhcpStaticLease,
     KernelStats,
     PortForwardAddRequest,
+    PortForwardEditRequest,
     PortForwardRule,
     RadioStatus,
     RouteEntry,
@@ -52,6 +54,8 @@ from .models import (
     VlanIptvSettings,
     VlanIptvUpdateRequest,
     VpnDirectorRule,
+    WifiNeighborNetwork,
+    WifiScanResponse,
 )
 
 
@@ -901,6 +905,19 @@ class SshService:
         new_val = "".join(f"<{e}" for e in entries)
         await self._nvram_apply({"vts_rulelist": new_val}, ["firewall"])
 
+    async def edit_port_forward(self, req: PortForwardEditRequest) -> None:
+        if not PORT_SPEC_REGEX.match(req.external_port.strip()) or not PORT_SPEC_REGEX.match(req.internal_port.strip()):
+            raise ValueError("Ongeldige poort (gebruik bijv. 80 of 8000:8010)")
+        ip_clean = _validate_ip(req.internal_ip)
+        name_clean = _clean_nvram_text(req.name, 32) or "Rule"
+        current = await self._run_command("nvram get vts_rulelist 2>/dev/null")
+        entries = [e for e in current.split("<") if e.strip()]
+        if req.index < 0 or req.index >= len(entries):
+            raise ValueError("Port-forwarding regel niet gevonden")
+        entries[req.index] = f"{name_clean}>{req.external_port.strip()}>{ip_clean}>{req.internal_port.strip()}>{req.protocol}>"
+        new_val = "".join(f"<{e}" for e in entries)
+        await self._nvram_apply({"vts_enable_x": "1", "vts_rulelist": new_val}, ["firewall"])
+
     async def update_security(self, req: SecurityUpdateRequest) -> None:
         pairs = {
             "fw_enable_x": "1" if req.firewall_enabled else "0",
@@ -1017,6 +1034,7 @@ class SshService:
         ip_clean = _validate_ip(ip, allow_empty=True) if ip and ip != "—" else ""
 
         cmd_parts = [
+            "([ \"$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)\" = '0' ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null) || true",
             f"echo '===WL6==='; wl -i eth6 sta_info {mac_up} 2>/dev/null || true",
             f"echo '===WL7==='; wl -i eth7 sta_info {mac_up} 2>/dev/null || true",
             f"echo '===LEASE==='; grep -i {shlex.quote(mac_up)} /var/lib/misc/dnsmasq.leases 2>/dev/null | head -n 1 || true",
@@ -1174,7 +1192,13 @@ class SshService:
         """Sample active LAN conntrack rows in one command for device activity history."""
         if not self.config.ssh_enabled or not ip_to_mac:
             return {}
-        raw = await self._run_command("head -n 220 /proc/net/nf_conntrack 2>/dev/null || true", timeout=6)
+        cmd = (
+            "([ \"$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)\" = '0' ] "
+            "&& echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null) || true; "
+            "grep -E 'ESTABLISHED|ASSURED' /proc/net/nf_conntrack 2>/dev/null | head -n 450 || "
+            "head -n 300 /proc/net/nf_conntrack 2>/dev/null || true"
+        )
+        raw = await self._run_command(cmd, timeout=6)
         grouped: dict[str, list[ClientConnectionEntry]] = {}
         for line in raw.splitlines():
             src_m = re.search(r"\bsrc=([0-9.]+)", line)
@@ -1207,6 +1231,156 @@ class SshService:
         if all_entries:
             await self._enrich_connections(all_entries)
         return grouped
+
+    async def scan_wifi_neighbors(self, own_ssids: set[str] | None = None) -> WifiScanResponse:
+        if not self.config.ssh_enabled:
+            raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om de Wi-Fi buurtscan uit te voeren.")
+        cmd = (
+            "wl -i eth6 scan >/dev/null 2>&1 || true; "
+            "wl -i eth7 scan >/dev/null 2>&1 || true; "
+            "sleep 3; "
+            "echo '===SCAN6==='; wl -i eth6 scanresults 2>/dev/null || true; "
+            "echo '===SCAN7==='; wl -i eth7 scanresults 2>/dev/null || true"
+        )
+        raw = await self._run_command(cmd, timeout=12)
+        own_lower = {s.strip().lower() for s in (own_ssids or set()) if s and s.strip()}
+
+        neighbors: list[WifiNeighborNetwork] = []
+        seen_bssids: set[tuple[str, str]] = set()
+        sections = {"SCAN6": "", "SCAN7": ""}
+        current_key: str | None = None
+        for line in raw.splitlines():
+            if line.strip() == "===SCAN6===":
+                current_key = "SCAN6"
+            elif line.strip() == "===SCAN7===":
+                current_key = "SCAN7"
+            elif current_key:
+                sections[current_key] += line + "\n"
+
+        for sec_key, band in (("SCAN6", "2.4GHz"), ("SCAN7", "5GHz")):
+            blocks = re.split(r"(?=^SSID:\s*)", sections[sec_key], flags=re.MULTILINE)
+            for block in blocks:
+                if "BSSID:" not in block:
+                    continue
+                ssid_m = re.search(r'SSID:\s*"([^"]*)"', block)
+                bssid_m = re.search(r"BSSID:\s*([0-9A-Fa-f:]{17})", block)
+                rssi_m = re.search(r"RSSI:\s*(-?\d+)\s*dBm", block)
+                if not bssid_m or not rssi_m:
+                    continue
+                bssid = bssid_m.group(1).upper()
+                if (band, bssid) in seen_bssids:
+                    continue
+                seen_bssids.add((band, bssid))
+
+                ssid = (ssid_m.group(1) if ssid_m else "").strip() or "<Verborgen>"
+                rssi = int(rssi_m.group(1))
+                noise_m = re.search(r"noise:\s*(-?\d+)\s*dBm", block, re.IGNORECASE)
+                noise_dbm = int(noise_m.group(1)) if noise_m else None
+
+                prim_m = re.search(r"Primary channel:\s*(\d+)", block, re.IGNORECASE)
+                spec_m = re.search(r"Chanspec:\s*[^\n]*?channel\s+(\d+)\s+(\d+)MHz", block, re.IGNORECASE)
+                chan_m = re.search(r"\bChannel:\s*(\d+)", block)
+                channel = int(prim_m.group(1) if prim_m else (spec_m.group(1) if spec_m else (chan_m.group(1) if chan_m else (1 if band == "2.4GHz" else 36))))
+                bw = int(spec_m.group(2)) if spec_m else 20
+
+                if "HE Capable" in block or "802.11ax" in block:
+                    standard = "WiFi 6"
+                elif "VHT Capable" in block or "802.11ac" in block:
+                    standard = "WiFi 5"
+                elif "HT Capable" in block or "802.11n" in block:
+                    standard = "WiFi 4"
+                else:
+                    standard = "Legacy"
+
+                if "SAE" in block or "WPA3" in block:
+                    security = "WPA3" if "RSN" not in block else "WPA2/WPA3"
+                elif "RSN" in block or "WPA2" in block:
+                    security = "WPA2"
+                elif "WPA:" in block or "WPA " in block:
+                    security = "WPA"
+                else:
+                    security = "Open" if "Privacy" not in block else "WPA2"
+
+                neighbors.append(
+                    WifiNeighborNetwork(
+                        ssid=ssid,
+                        bssid=bssid,
+                        band=band,  # type: ignore[arg-type]
+                        channel=channel,
+                        bandwidth_mhz=bw,
+                        rssi=rssi,
+                        noise_dbm=noise_dbm,
+                        security=security,
+                        standard=standard,
+                        is_own=(ssid != "<Verborgen>" and ssid.lower() in own_lower),
+                    )
+                )
+
+        neighbors.sort(key=lambda n: n.rssi, reverse=True)
+        usage, rec_2g, rec_5g = self._compute_wifi_channel_usage(neighbors)
+        return WifiScanResponse(
+            scanned_at=datetime.now(timezone.utc).isoformat(),
+            neighbors=neighbors,
+            channel_usage=usage,
+            recommended_2g=rec_2g,
+            recommended_5g=rec_5g,
+        )
+
+    @staticmethod
+    def _compute_wifi_channel_usage(
+        neighbors: list[WifiNeighborNetwork],
+    ) -> tuple[list[ChannelUsageBucket], int, int]:
+        buckets: list[ChannelUsageBucket] = []
+
+        # 2.4 GHz (channels 1..13, recommend among non-overlapping 1, 6, 11)
+        ch2_list = list(range(1, 14))
+        n2 = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own]
+        own2 = [n for n in neighbors if n.band == "2.4GHz" and n.is_own]
+        best_2g, best_2g_score = 1, -1
+        for ch in ch2_list:
+            direct = [n for n in n2 if n.channel == ch]
+            overlap = [n for n in n2 if abs(n.channel - ch) <= 2]
+            own_here = next((n.ssid for n in own2 if n.channel == ch), None)
+            penalty = sum(max(8, 110 + n.rssi) // (1 + abs(n.channel - ch)) for n in overlap)
+            score = max(0, 100 - penalty)
+            if ch in (1, 6, 11) and score > best_2g_score:
+                best_2g_score = score
+                best_2g = ch
+            buckets.append(
+                ChannelUsageBucket(
+                    band="2.4GHz",
+                    channel=ch,
+                    networks_count=len(direct),
+                    max_rssi=max((n.rssi for n in direct), default=None),
+                    own_ssid=own_here,
+                    score=score,
+                )
+            )
+
+        # 5 GHz standard channels
+        ch5_list = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 132, 136, 140]
+        n5 = [n for n in neighbors if n.band == "5GHz" and not n.is_own]
+        own5 = [n for n in neighbors if n.band == "5GHz" and n.is_own]
+        best_5g, best_5g_score = 36, -1
+        for ch in ch5_list:
+            direct = [n for n in n5 if n.channel == ch]
+            own_here = next((n.ssid for n in own5 if n.channel == ch), None)
+            penalty = sum(max(10, 110 + n.rssi) for n in direct)
+            score = max(0, 100 - penalty)
+            if score > best_5g_score:
+                best_5g_score = score
+                best_5g = ch
+            buckets.append(
+                ChannelUsageBucket(
+                    band="5GHz",
+                    channel=ch,
+                    networks_count=len(direct),
+                    max_rssi=max((n.rssi for n in direct), default=None),
+                    own_ssid=own_here,
+                    score=score,
+                )
+            )
+        return buckets, best_2g, best_5g
 
     async def wake_on_lan(self, mac: str) -> None:
         if not MAC_REGEX.match(mac):

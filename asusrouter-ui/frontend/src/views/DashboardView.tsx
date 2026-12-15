@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowDownLeft,
@@ -15,8 +15,10 @@ import {
   Tv,
   Wifi,
 } from 'lucide-react';
+import { api } from '../api';
 import { DonutChart } from '../components/DonutChart';
 import { RouterFaceplateSvg } from '../components/RouterFaceplateSvg';
+import { TimeRangePicker } from '../components/TimeRangePicker';
 import { UniFiChart } from '../components/UniFiChart';
 import {
   Badge,
@@ -25,7 +27,7 @@ import {
   formatMbps,
   formatUptime,
 } from '../components/UiPrimitives';
-import type { FirmwareStatus, RouterSnapshot } from '../types';
+import type { FirmwareStatus, HistoryOverviewResponse, RouterSnapshot, TimeRangeKey } from '../types';
 import type { ClientFilterType } from './ClientsView';
 
 const PALETTE = ['#38BDF8', '#10B981', '#F59E0B', '#A78BFA', '#FB7185', '#60A5FA'];
@@ -64,12 +66,36 @@ export function DashboardView({
   const [chartTab, setChartTab] = useState<'activity' | 'system' | 'latency'>('activity');
   const [activityFilter, setActivityFilter] = useState<'all' | 'download' | 'upload'>('all');
   const [clientMode, setClientMode] = useState<'wifi' | 'types'>('wifi');
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>('live');
+  const [historyData, setHistoryData] = useState<HistoryOverviewResponse | null>(null);
+
+  useEffect(() => {
+    if (timeRange === 'live') {
+      setHistoryData(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      api
+        .getHistoryOverview(timeRange)
+        .then((res) => {
+          if (!cancelled) setHistoryData(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [timeRange]);
 
   const {
     system,
     wan,
     clients,
-    telemetry,
+    telemetry: liveTelemetry,
     wlans,
     vpns,
     mesh_nodes,
@@ -77,10 +103,19 @@ export function DashboardView({
     radios,
     kernel,
     aiprotection,
-    traffic,
+    traffic: liveTraffic,
     wifi_tech,
     last_speedtest,
   } = snapshot;
+
+  const telemetry =
+    timeRange !== 'live' && historyData && historyData.telemetry.length > 0
+      ? historyData.telemetry
+      : liveTelemetry;
+  const traffic =
+    timeRange !== 'live' && historyData && historyData.traffic.apps.length > 0
+      ? historyData.traffic
+      : liveTraffic;
 
   const onlineClients = clients.filter((c) => c.online && !c.blocked);
   const wiredClients = onlineClients.filter((c) => c.connection_type === 'wired');
@@ -254,7 +289,12 @@ export function DashboardView({
               {/* Internet Health Bar */}
               <div className="border-t border-slate-800/80 pt-2.5">
                 <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-slate-400">Internet Health</span>
+                  <span className="text-slate-400">
+                    Internet Health{' '}
+                    <span className="text-[10px] text-slate-500">
+                      ({timeRange === 'live' ? 'Live' : timeRange})
+                    </span>
+                  </span>
                   <button
                     type="button"
                     onClick={() => onNavigate('traffic')}
@@ -281,7 +321,11 @@ export function DashboardView({
                   ))}
                 </div>
                 <div className="mt-1 flex justify-between text-[10px] text-slate-500">
-                  <span>Historie</span>
+                  <span>
+                    {historyData && timeRange !== 'live'
+                      ? `Uptime ${historyData.uptime_pct}% (${historyData.samples_count} metingen)`
+                      : 'Historie'}
+                  </span>
                   <span>Loss {(wan.packet_loss_pct ?? 0).toFixed(0)}%</span>
                 </div>
               </div>
@@ -736,11 +780,20 @@ export function DashboardView({
                   </button>
                 </div>
 
-                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                  Live
-                </span>
+                {timeRange === 'live' ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                    Live
+                  </span>
+                ) : (
+                  <span className="text-xs text-sky-300">
+                    Tijdvak: {timeRange} ({historyData?.samples_count ?? telemetry.length} metingen)
+                  </span>
+                )}
               </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <TimeRangePicker value={timeRange} onChange={setTimeRange} compact />
 
               {chartTab === 'activity' && (
                 <div className="flex flex-wrap items-center gap-3">
@@ -789,6 +842,7 @@ export function DashboardView({
                   )}
                 </div>
               )}
+              </div>
             </div>
 
             {chartTab === 'activity' && (

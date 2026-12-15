@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import ipaddress
 from pathlib import Path
 import sqlite3
 import threading
@@ -12,6 +13,7 @@ from .models import (
     ClientDevice,
     ClientEventEntry,
     ClientSamplePoint,
+    HistoryOverviewResponse,
     SpeedTestResult,
     TelemetryPoint,
     TrafficAppEntry,
@@ -24,6 +26,33 @@ def _default_db_path() -> Path:
     if data_dir.exists() and data_dir.is_dir():
         return data_dir / "asusrouter_history.db"
     return Path(__file__).resolve().parent.parent / "asusrouter_history.db"
+
+
+def _is_external_routable_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return not (
+        ip_obj.is_private
+        or ip_obj.is_multicast
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_unspecified
+        or str(ip_obj) == "255.255.255.255"
+    )
+
+
+def range_to_timedelta(range_key: str) -> timedelta:
+    mapping = {
+        "live": timedelta(minutes=15),
+        "1h": timedelta(hours=1),
+        "6h": timedelta(hours=6),
+        "24h": timedelta(hours=24),
+        "7d": timedelta(days=7),
+        "30d": timedelta(days=30),
+    }
+    return mapping.get((range_key or "1h").lower(), timedelta(hours=24))
 
 
 class HistoryService:
@@ -85,6 +114,7 @@ class HistoryService:
                     PRIMARY KEY (mac, dst_key)
                 );
                 CREATE INDEX IF NOT EXISTS idx_dest_mac_last ON device_destinations(mac, last_seen DESC);
+                CREATE INDEX IF NOT EXISTS idx_dest_last ON device_destinations(last_seen DESC);
 
                 CREATE TABLE IF NOT EXISTS wan_samples (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +202,128 @@ class HistoryService:
             for r in reversed(rows)
         ]
 
+    @staticmethod
+    def _downsample_wan_rows(rows: list[sqlite3.Row], max_points: int = 120) -> list[TelemetryPoint]:
+        if not rows:
+            return []
+        if len(rows) <= max_points:
+            return [
+                TelemetryPoint(
+                    timestamp=r["ts"],
+                    rx_mbps=round(float(r["rx_mbps"] or 0), 2),
+                    tx_mbps=round(float(r["tx_mbps"] or 0), 2),
+                    cpu_percent=round(float(r["cpu_percent"] or 0), 1),
+                    ram_percent=round(float(r["ram_percent"] or 0), 1),
+                    temp_cpu=r["temp_cpu"],
+                    clients_online=int(r["clients_online"] or 0),
+                    latency_ms=r["latency_ms"],
+                    gateway_ms=r["gateway_ms"],
+                    google_ms=r["google_ms"],
+                    microsoft_ms=r["microsoft_ms"],
+                    healthy=bool(r["healthy"]),
+                )
+                for r in rows
+            ]
+
+        bucket_size = len(rows) / max_points
+        out: list[TelemetryPoint] = []
+        for i in range(max_points):
+            start = int(i * bucket_size)
+            end = max(start + 1, int((i + 1) * bucket_size))
+            chunk = rows[start:end]
+            if not chunk:
+                continue
+
+            def _avg(key: str) -> float | None:
+                vals = [float(r[key]) for r in chunk if r[key] is not None]
+                return round(sum(vals) / len(vals), 2) if vals else None
+
+            out.append(
+                TelemetryPoint(
+                    timestamp=chunk[len(chunk) // 2]["ts"],
+                    rx_mbps=_avg("rx_mbps") or 0.0,
+                    tx_mbps=_avg("tx_mbps") or 0.0,
+                    cpu_percent=round(_avg("cpu_percent") or 0.0, 1),
+                    ram_percent=round(_avg("ram_percent") or 0.0, 1),
+                    temp_cpu=_avg("temp_cpu"),
+                    clients_online=max(int(r["clients_online"] or 0) for r in chunk),
+                    latency_ms=_avg("latency_ms"),
+                    gateway_ms=_avg("gateway_ms"),
+                    google_ms=_avg("google_ms"),
+                    microsoft_ms=_avg("microsoft_ms"),
+                    healthy=all(bool(r["healthy"]) for r in chunk),
+                )
+            )
+        return out
+
+    def get_history_overview(self, range_key: str = "1h") -> HistoryOverviewResponse:
+        cutoff_iso = (datetime.now(timezone.utc) - range_to_timedelta(range_key)).isoformat()
+        with self._lock, self._connect() as conn:
+            wan_rows = conn.execute(
+                """
+                SELECT ts, rx_mbps, tx_mbps, cpu_percent, ram_percent, temp_cpu,
+                       clients_online, latency_ms, gateway_ms, google_ms, microsoft_ms, healthy
+                FROM wan_samples
+                WHERE ts >= ?
+                ORDER BY ts ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+            dest_rows = conn.execute(
+                """
+                SELECT dst_ip, hostname, service_label, org_hint, protocol,
+                       bytes_down, bytes_up, hit_count
+                FROM device_destinations
+                WHERE last_seen >= ?
+                ORDER BY (bytes_down + bytes_up) DESC, hit_count DESC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+            st_rows = conn.execute(
+                """
+                SELECT ts, download_mbps, upload_mbps, latency_ms, server
+                FROM speedtests
+                WHERE ts >= ?
+                ORDER BY id DESC
+                LIMIT 25
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+        points = self._downsample_wan_rows(wan_rows, max_points=120)
+        rx_vals = [float(r["rx_mbps"] or 0) for r in wan_rows]
+        tx_vals = [float(r["tx_mbps"] or 0) for r in wan_rows]
+        lat_vals = [float(r["latency_ms"]) for r in wan_rows if r["latency_ms"] is not None]
+        healthy_cnt = sum(1 for r in wan_rows if r["healthy"])
+
+        traffic = self._aggregate_destinations_to_traffic(dest_rows)
+        speedtests = [
+            SpeedTestResult(
+                timestamp=r["ts"],
+                download_mbps=r["download_mbps"],
+                upload_mbps=r["upload_mbps"],
+                latency_ms=r["latency_ms"],
+                server=r["server"],
+            )
+            for r in st_rows
+        ]
+
+        return HistoryOverviewResponse(
+            range=range_key,
+            telemetry=points,
+            traffic=traffic,
+            speedtests=speedtests,
+            avg_rx_mbps=round(sum(rx_vals) / len(rx_vals), 2) if rx_vals else 0.0,
+            peak_rx_mbps=round(max(rx_vals), 2) if rx_vals else 0.0,
+            avg_tx_mbps=round(sum(tx_vals) / len(tx_vals), 2) if tx_vals else 0.0,
+            peak_tx_mbps=round(max(tx_vals), 2) if tx_vals else 0.0,
+            avg_latency_ms=round(sum(lat_vals) / len(lat_vals), 1) if lat_vals else None,
+            uptime_pct=round((healthy_cnt / len(wan_rows)) * 100.0, 1) if wan_rows else 100.0,
+            samples_count=len(wan_rows),
+        )
+
     def record_speedtest(self, res: SpeedTestResult) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -194,39 +346,47 @@ class HistoryService:
             server=row["server"],
         )
 
-    def get_conntrack_traffic_overview(self) -> TrafficOverview:
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    COALESCE(org_hint, service_label, hostname, dst_ip) AS app_name,
-                    COALESCE(service_label, protocol) AS cat_name,
-                    SUM(bytes_down) AS down_b,
-                    SUM(bytes_up) AS up_b,
-                    SUM(hit_count) AS hits
-                FROM device_destinations
-                GROUP BY app_name
-                ORDER BY (down_b + up_b) DESC, hits DESC
-                LIMIT 12
-                """
-            ).fetchall()
+    @staticmethod
+    def _aggregate_destinations_to_traffic(rows: list[sqlite3.Row]) -> TrafficOverview:
+        grouped: dict[str, dict] = {}
+        for r in rows:
+            dst_ip = str(r["dst_ip"] or "")
+            if not _is_external_routable_ip(dst_ip):
+                continue
+            app_name = str(r["org_hint"] or r["service_label"] or r["hostname"] or dst_ip)
+            cat_name = str(r["service_label"] or r["protocol"] or "Network")
+            if app_name == "Lokaal LAN":
+                continue
+            slot = grouped.setdefault(
+                app_name,
+                {"category": cat_name, "down": 0, "up": 0, "hits": 0},
+            )
+            slot["down"] += int(r["bytes_down"] or 0)
+            slot["up"] += int(r["bytes_up"] or 0)
+            slot["hits"] += int(r["hit_count"] or 0)
+
+        sorted_apps = sorted(
+            grouped.items(),
+            key=lambda kv: (kv[1]["down"] + kv[1]["up"], kv[1]["hits"]),
+            reverse=True,
+        )[:15]
 
         apps: list[TrafficAppEntry] = []
         tot_down = 0
         tot_up = 0
-        for r in rows:
-            d = int(r["down_b"] or 0)
-            u = int(r["up_b"] or 0)
+        for name, vals in sorted_apps:
+            d = vals["down"]
+            u = vals["up"]
             tot_down += d
             tot_up += u
             apps.append(
                 TrafficAppEntry(
-                    name=str(r["app_name"]),
-                    category=str(r["cat_name"] or "Network"),
+                    name=name,
+                    category=vals["category"],
                     bytes_down=d,
                     bytes_up=u,
                     total_bytes=d + u,
-                    sessions=int(r["hits"] or 0),
+                    sessions=vals["hits"],
                 )
             )
         return TrafficOverview(
@@ -235,6 +395,29 @@ class HistoryService:
             total_up_bytes=tot_up,
             apps=apps,
         )
+
+    def get_conntrack_traffic_overview(self, since_hours: int | None = None) -> TrafficOverview:
+        with self._lock, self._connect() as conn:
+            if since_hours is not None:
+                cutoff = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+                rows = conn.execute(
+                    """
+                    SELECT dst_ip, hostname, service_label, org_hint, protocol,
+                           bytes_down, bytes_up, hit_count
+                    FROM device_destinations
+                    WHERE last_seen >= ?
+                    """,
+                    (cutoff,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT dst_ip, hostname, service_label, org_hint, protocol,
+                           bytes_down, bytes_up, hit_count
+                    FROM device_destinations
+                    """
+                ).fetchall()
+        return self._aggregate_destinations_to_traffic(rows)
 
     def record_clients_snapshot(self, clients: list[ClientDevice], mono_now: float) -> None:
         now_dt = datetime.now(timezone.utc)
@@ -303,14 +486,20 @@ class HistoryService:
 
             if (mono_now - self._last_prune_at) >= 600.0:
                 self._last_prune_at = mono_now
-                cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
-                cutoff_24h = (now_dt - timedelta(hours=24)).isoformat()
-                conn.execute("DELETE FROM device_events WHERE ts < ?", (cutoff_7d,))
-                conn.execute("DELETE FROM device_samples WHERE ts < ?", (cutoff_7d,))
-                conn.execute("DELETE FROM device_destinations WHERE last_seen < ?", (cutoff_7d,))
-                conn.execute("DELETE FROM wan_samples WHERE ts < ?", (cutoff_24h,))
+                cutoff_30d = (now_dt - timedelta(days=30)).isoformat()
+                cutoff_90d = (now_dt - timedelta(days=90)).isoformat()
+                conn.execute("DELETE FROM device_events WHERE ts < ?", (cutoff_30d,))
+                conn.execute("DELETE FROM device_samples WHERE ts < ?", (cutoff_30d,))
+                conn.execute("DELETE FROM device_destinations WHERE last_seen < ?", (cutoff_30d,))
+                conn.execute("DELETE FROM wan_samples WHERE ts < ?", (cutoff_30d,))
+                conn.execute("DELETE FROM speedtests WHERE ts < ?", (cutoff_90d,))
 
-    def record_destinations(self, mac: str, entries: Iterable[ClientConnectionEntry]) -> None:
+    def record_destinations(
+        self,
+        mac: str,
+        entries: Iterable[ClientConnectionEntry],
+        accumulate_bytes: bool = False,
+    ) -> None:
         mac_up = mac.upper()
         now_iso = datetime.now(timezone.utc).isoformat()
         rows = []
@@ -328,16 +517,27 @@ class HistoryService:
                     e.dst_port,
                     now_iso,
                     now_iso,
-                    e.bytes_down or 0,
-                    e.bytes_up or 0,
+                    int(e.bytes_down or 0),
+                    int(e.bytes_up or 0),
                 )
             )
         if not rows:
             return
 
+        bytes_expr_down = (
+            "device_destinations.bytes_down + excluded.bytes_down"
+            if accumulate_bytes
+            else "MAX(device_destinations.bytes_down, excluded.bytes_down)"
+        )
+        bytes_expr_up = (
+            "device_destinations.bytes_up + excluded.bytes_up"
+            if accumulate_bytes
+            else "MAX(device_destinations.bytes_up, excluded.bytes_up)"
+        )
+
         with self._lock, self._connect() as conn:
             conn.executemany(
-                """
+                f"""
                 INSERT INTO device_destinations (
                     mac, dst_key, dst_ip, hostname, service_label, org_hint,
                     protocol, dst_port, first_seen, last_seen, hit_count, bytes_down, bytes_up
@@ -348,36 +548,41 @@ class HistoryService:
                     org_hint = COALESCE(excluded.org_hint, device_destinations.org_hint),
                     last_seen = excluded.last_seen,
                     hit_count = device_destinations.hit_count + 1,
-                    bytes_down = MAX(device_destinations.bytes_down, excluded.bytes_down),
-                    bytes_up = MAX(device_destinations.bytes_up, excluded.bytes_up)
+                    bytes_down = {bytes_expr_down},
+                    bytes_up = {bytes_expr_up}
                 """,
                 rows,
             )
 
     def get_client_history(
-        self, mac: str
+        self, mac: str, range_key: str = "24h"
     ) -> tuple[list[ClientEventEntry], list[ClientSamplePoint], list[ClientDestinationHistory]]:
         mac_up = mac.upper()
+        cutoff = (datetime.now(timezone.utc) - range_to_timedelta(range_key)).isoformat()
         with self._lock, self._connect() as conn:
             ev_rows = conn.execute(
-                "SELECT ts, event_type, summary FROM device_events WHERE mac = ? ORDER BY ts DESC LIMIT 40",
-                (mac_up,),
+                "SELECT ts, event_type, summary FROM device_events WHERE mac = ? AND ts >= ? ORDER BY ts DESC LIMIT 80",
+                (mac_up, cutoff),
             ).fetchall()
             smp_rows = conn.execute(
-                "SELECT ts, rssi, link_mbps, rx_mbps, tx_mbps FROM device_samples WHERE mac = ? ORDER BY ts DESC LIMIT 60",
-                (mac_up,),
+                "SELECT ts, rssi, link_mbps, rx_mbps, tx_mbps FROM device_samples WHERE mac = ? AND ts >= ? ORDER BY ts ASC",
+                (mac_up, cutoff),
             ).fetchall()
             dst_rows = conn.execute(
                 """
                 SELECT dst_ip, hostname, service_label, org_hint, protocol, dst_port,
                        first_seen, last_seen, hit_count, bytes_down, bytes_up
                 FROM device_destinations
-                WHERE mac = ?
-                ORDER BY last_seen DESC
-                LIMIT 40
+                WHERE mac = ? AND last_seen >= ?
+                ORDER BY (bytes_down + bytes_up) DESC, last_seen DESC
+                LIMIT 60
                 """,
-                (mac_up,),
+                (mac_up, cutoff),
             ).fetchall()
+
+        if len(smp_rows) > 80:
+            step = len(smp_rows) / 80
+            smp_rows = [smp_rows[int(i * step)] for i in range(80)]
 
         events = [ClientEventEntry(timestamp=r["ts"], event_type=r["event_type"], summary=r["summary"]) for r in ev_rows]
         samples = [
@@ -388,7 +593,7 @@ class HistoryService:
                 rx_mbps=r["rx_mbps"] or 0.0,
                 tx_mbps=r["tx_mbps"] or 0.0,
             )
-            for r in reversed(smp_rows)
+            for r in smp_rows
         ]
         destinations = [
             ClientDestinationHistory(

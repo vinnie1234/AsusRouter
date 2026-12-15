@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Globe, Layers, Network, Plus, Route, Save, Server, Shield, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Globe, Layers, Plus, Route, Save, Server, Sparkles, Trash2 } from 'lucide-react';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
 import { NL_ISP_PRESETS, type NlIspPreset } from '../data/nlProviders';
 import type { RouterSnapshot, VlanIptvSettings } from '../types';
@@ -37,9 +37,6 @@ export function NetworkSettingsView({
   onSaveDhcpDns,
   onAddStaticLease,
   onDeleteStaticLease,
-  onAddPortForward,
-  onDeletePortForward,
-  onSaveSecurity,
   onSaveVlanIptv,
 }: {
   snapshot: RouterSnapshot;
@@ -59,22 +56,6 @@ export function NetworkSettingsView({
   }) => void;
   onAddStaticLease: (mac: string, ip: string, name: string) => void;
   onDeleteStaticLease: (mac: string) => void;
-  onAddPortForward: (payload: {
-    name: string;
-    protocol: 'TCP' | 'UDP' | 'BOTH';
-    external_port: string;
-    internal_ip: string;
-    internal_port: string;
-  }) => void;
-  onDeletePortForward: (index: number) => void;
-  onSaveSecurity: (payload: {
-    firewall_enabled: boolean;
-    dos_protection: boolean;
-    wan_ping_respond: boolean;
-    upnp_enabled: boolean;
-    wan_web_access: boolean;
-    port_forwarding_enabled: boolean;
-  }) => void;
   onSaveVlanIptv: (payload: {
     wan_tag_profile: string;
     internet_vid: string;
@@ -91,13 +72,12 @@ export function NetworkSettingsView({
     restart_wan?: boolean;
   }) => void;
 }) {
-  const { settings, port_forwards, connection } = snapshot;
+  const { settings, connection } = snapshot;
   const sshReady = settings.loaded_via_ssh || connection.mode === 'demo';
   const vlanIptv = settings.vlan_iptv ?? DEFAULT_VLAN_IPTV;
   const routes = settings.routes ?? [];
 
   const [dhcpForm, setDhcpForm] = useState(settings.dhcp_dns);
-  const [secForm, setSecForm] = useState(settings.security);
   const [selectedPreset, setSelectedPreset] = useState<NlIspPreset | null>(null);
   const [showAllProviders, setShowAllProviders] = useState(false);
   const [vlanForm, setVlanForm] = useState({
@@ -120,14 +100,7 @@ export function NetworkSettingsView({
   const [newIp, setNewIp] = useState('');
   const [newLeaseName, setNewLeaseName] = useState('');
 
-  const [pfName, setPfName] = useState('');
-  const [pfProto, setPfProto] = useState<'TCP' | 'UDP' | 'BOTH'>('TCP');
-  const [pfExt, setPfExt] = useState('');
-  const [pfIp, setPfIp] = useState('');
-  const [pfInt, setPfInt] = useState('');
-
   const dhcpSig = JSON.stringify(settings.dhcp_dns);
-  const secSig = JSON.stringify(settings.security);
   const vlanSig = JSON.stringify({
     wan_tag_profile: vlanIptv.wan_tag_profile,
     internet_vid: vlanIptv.internet_vid,
@@ -145,10 +118,6 @@ export function NetworkSettingsView({
   useEffect(() => {
     setDhcpForm(settings.dhcp_dns);
   }, [dhcpSig]);
-
-  useEffect(() => {
-    setSecForm(settings.security);
-  }, [secSig]);
 
   useEffect(() => {
     setVlanForm((prev) => ({
@@ -407,156 +376,6 @@ export function NetworkSettingsView({
           {settings.dhcp_dns.static_leases.length === 0 && (
             <div className="py-2 text-slate-500">Geen statische DHCP-reserveringen ingesteld.</div>
           )}
-        </div>
-      </Card>
-
-      {/* Port Forwarding */}
-      <Card className="p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Network className="h-4 w-4 text-amber-400" />
-            <h3 className="text-sm font-semibold text-white">
-              Port Forwarding ({port_forwards.length})
-            </h3>
-          </div>
-          <Badge tone={secForm.port_forwarding_enabled ? 'emerald' : 'neutral'}>
-            {secForm.port_forwarding_enabled ? 'Actief' : 'Uit'}
-          </Badge>
-        </div>
-
-        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
-          <input
-            type="text"
-            disabled={!sshReady}
-            placeholder="Naam"
-            value={pfName}
-            onChange={(e) => setPfName(e.target.value)}
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500"
-          />
-          <select
-            disabled={!sshReady}
-            value={pfProto}
-            onChange={(e) => setPfProto(e.target.value as 'TCP' | 'UDP' | 'BOTH')}
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
-          >
-            <option value="TCP">TCP</option>
-            <option value="UDP">UDP</option>
-            <option value="BOTH">TCP + UDP</option>
-          </select>
-          <input
-            type="text"
-            disabled={!sshReady}
-            placeholder="Externe poort"
-            value={pfExt}
-            onChange={(e) => setPfExt(e.target.value)}
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-xs text-white placeholder:text-slate-500"
-          />
-          <input
-            type="text"
-            disabled={!sshReady}
-            placeholder="Intern IP"
-            value={pfIp}
-            onChange={(e) => setPfIp(e.target.value)}
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-xs text-white placeholder:text-slate-500"
-          />
-          <input
-            type="text"
-            disabled={!sshReady}
-            placeholder="Interne poort"
-            value={pfInt}
-            onChange={(e) => setPfInt(e.target.value)}
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-xs text-white placeholder:text-slate-500"
-          />
-          <button
-            type="button"
-            disabled={!sshReady || !pfName || !pfExt || !pfIp || !pfInt}
-            onClick={() => {
-              onAddPortForward({
-                name: pfName,
-                protocol: pfProto,
-                external_port: pfExt,
-                internal_ip: pfIp,
-                internal_port: pfInt,
-              });
-              setPfName('');
-              setPfExt('');
-              setPfIp('');
-              setPfInt('');
-            }}
-            className="cursor-pointer inline-flex items-center justify-center gap-1 rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" /> Toevoegen
-          </button>
-        </div>
-
-        <div className="divide-y divide-slate-800/70 text-xs">
-          {port_forwards.map((pf, idx) => (
-            <div key={`${pf.name}-${idx}`} className="flex items-center justify-between py-2.5">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-medium text-white">{pf.name}</span>
-                <Badge tone="neutral">{pf.protocol}</Badge>
-                <span className="tabular-nums text-slate-300">
-                  WAN:{pf.external_port} → {pf.internal_ip}:{pf.internal_port}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={!sshReady}
-                onClick={() => onDeletePortForward(idx)}
-                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-          {port_forwards.length === 0 && (
-            <div className="py-2 text-slate-500">Geen port-forwarding regels actief.</div>
-          )}
-        </div>
-      </Card>
-
-      {/* Firewall & Security Toggles */}
-      <Card className="p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-rose-400" />
-            <h3 className="text-sm font-semibold text-white">Firewall & Beveiliging</h3>
-          </div>
-          <button
-            type="button"
-            disabled={!sshReady || busyKey === 'security'}
-            onClick={() => onSaveSecurity(secForm)}
-            className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Beveiliging Opslaan
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {[
-            { key: 'firewall_enabled' as const, label: 'SPI Firewall', desc: 'Standaard router-firewall' },
-            { key: 'dos_protection' as const, label: 'DoS Bescherming', desc: 'Blokkeer flood-aanvallen' },
-            { key: 'wan_ping_respond' as const, label: 'Reageer op WAN Ping', desc: 'Uit is veiliger (stealth)' },
-            { key: 'upnp_enabled' as const, label: 'UPnP inschakelen', desc: 'Automatisch poorten openen' },
-            { key: 'wan_web_access' as const, label: 'WebUI vanaf WAN', desc: 'Zet bij voorkeur altijd UIT' },
-            { key: 'port_forwarding_enabled' as const, label: 'Port Forwarding actief', desc: 'Hoofdschakelaar Virtual Server' },
-          ].map((item) => (
-            <div
-              key={item.key}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5"
-            >
-              <div>
-                <div className="text-xs font-medium text-white">{item.label}</div>
-                <div className="text-[11px] text-slate-400">{item.desc}</div>
-              </div>
-              <ToggleSwitch
-                checked={secForm[item.key]}
-                disabled={!sshReady}
-                onChange={(v) => setSecForm({ ...secForm, [item.key]: v })}
-              />
-            </div>
-          ))}
         </div>
       </Card>
 
