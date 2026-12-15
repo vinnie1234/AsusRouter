@@ -988,31 +988,65 @@ class RouterService:
 
         latency_ms = await self._probe_tcp_ms("speed.cloudflare.com", 443, timeout=3.0)
         loop = asyncio.get_running_loop()
-        dl_bytes = 15_000_000
-        ul_bytes = 4_000_000
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            t0 = loop.time()
-            async with client.stream("GET", f"https://speed.cloudflare.com/__down?bytes={dl_bytes}") as resp:
-                resp.raise_for_status()
-                received = 0
-                async for chunk in resp.aiter_bytes():
-                    received += len(chunk)
-            dl_elapsed = max(0.05, loop.time() - t0)
-            dl_mbps = round((received * 8) / dl_elapsed / 1_000_000, 1)
+        dl_bytes = 20_000_000
+        ul_bytes = 5_000_000
+        cf_headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Origin": "https://speed.cloudflare.com",
+            "Referer": "https://speed.cloudflare.com/",
+            "Accept": "*/*",
+        }
+        server_name = "Cloudflare"
+        dl_mbps = 0.0
+        ul_mbps = 0.0
 
-            t1 = loop.time()
-            payload = b"0" * ul_bytes
-            up_resp = await client.post("https://speed.cloudflare.com/__up", content=payload)
-            up_resp.raise_for_status()
-            ul_elapsed = max(0.05, loop.time() - t1)
-            ul_mbps = round((ul_bytes * 8) / ul_elapsed / 1_000_000, 1)
+        async with httpx.AsyncClient(timeout=25.0, headers=cf_headers, follow_redirects=True) as client:
+            download_candidates = [
+                ("Cloudflare", f"https://speed.cloudflare.com/__down?bytes={dl_bytes}"),
+                ("OVH Europe", "https://proof.ovh.net/files/10Mb.dat"),
+            ]
+            last_exc: Exception | None = None
+            for srv_label, dl_url in download_candidates:
+                try:
+                    t0 = loop.time()
+                    async with client.stream("GET", dl_url) as resp:
+                        resp.raise_for_status()
+                        received = 0
+                        async for chunk in resp.aiter_bytes():
+                            received += len(chunk)
+                            if (loop.time() - t0) > 8.0:
+                                break
+                    dl_elapsed = max(0.05, loop.time() - t0)
+                    dl_mbps = round((received * 8) / dl_elapsed / 1_000_000, 1)
+                    server_name = srv_label
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+            if last_exc is not None:
+                raise last_exc
+
+            try:
+                t1 = loop.time()
+                payload = b"0" * ul_bytes
+                up_resp = await client.post(
+                    "https://speed.cloudflare.com/__up",
+                    content=payload,
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                up_resp.raise_for_status()
+                ul_elapsed = max(0.05, loop.time() - t1)
+                ul_mbps = round((ul_bytes * 8) / ul_elapsed / 1_000_000, 1)
+            except Exception:
+                # If upload fails on secondary ISP proxies, still return measured download & latency
+                ul_mbps = 0.0
 
         res = SpeedTestResult(
             timestamp=now.isoformat(),
             download_mbps=dl_mbps,
             upload_mbps=ul_mbps,
             latency_ms=latency_ms,
-            server="Cloudflare",
+            server=server_name,
         )
         self.history.record_speedtest(res)
         await self.refresh_once()

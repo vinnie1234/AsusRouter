@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Lock, Network, Shield, ShieldCheck } from 'lucide-react';
+import { ArrowLeftRight, Shield, ShieldCheck } from 'lucide-react';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
 import type { RouterSnapshot } from '../types';
 
@@ -11,7 +11,7 @@ export function VpnView({
   busyKey: string | null;
   onToggleVpn: (id: string, enabled: boolean) => void;
 }) {
-  const { vpns, port_forwards, ssh } = snapshot;
+  const { vpns, ssh } = snapshot;
 
   const kindLabel = (kind: string) => {
     switch (kind) {
@@ -149,51 +149,6 @@ export function VpnView({
               ? 'Geen VPN Director-regels gevonden op /jffs/openvpn/vpndirector_rulelist.'
               : 'Schakel optioneel LAN-only SSH in bij de Home Assistant App-instellingen om VPN Director-regels te tonen.'}
           </p>
-        )}
-      </Card>
-
-      {/* Port Forwarding */}
-      <Card className="p-5">
-        <div className="mb-3 flex items-center gap-2">
-          <Network className="h-4 w-4 text-amber-400" />
-          <h3 className="text-sm font-semibold text-white">Port Forwarding</h3>
-        </div>
-        {port_forwards.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 text-slate-400">
-                <tr>
-                  <th className="py-2 pr-4">Dienst</th>
-                  <th className="py-2 pr-4">Protocol</th>
-                  <th className="py-2 pr-4">Extern</th>
-                  <th className="py-2 pr-4">Intern IP : Poort</th>
-                  <th className="py-2 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {port_forwards.map((pf, i) => (
-                  <tr key={`${pf.name}-${i}`}>
-                    <td className="py-2.5 pr-4 font-medium text-slate-200">{pf.name}</td>
-                    <td className="py-2.5 pr-4 text-slate-300">{pf.protocol}</td>
-                    <td className="py-2.5 pr-4 tabular-nums text-slate-300">{pf.external_port}</td>
-                    <td className="py-2.5 pr-4 tabular-nums text-slate-300">
-                      {pf.internal_ip}:{pf.internal_port}
-                    </td>
-                    <td className="py-2.5 text-right">
-                      <Badge tone={pf.enabled ? 'emerald' : 'neutral'}>
-                        {pf.enabled ? 'Actief' : 'Uit'}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Lock className="h-4 w-4 text-emerald-400" />
-            Geen open port-forwarding regels actief.
-          </div>
         )}
       </Card>
     </div>
