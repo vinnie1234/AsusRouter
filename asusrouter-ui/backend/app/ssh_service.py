@@ -235,13 +235,19 @@ class SshService:
             return SshStatus(enabled=False, connected=False), {}
 
         cmd = (
-            "WL_IFACES=''; "
+            "WL_IFACES=''; ALL_WL_IFACES=''; "
             "for idx in 0 1 2 3; do "
             "i=$(nvram get wl${idx}_ifname 2>/dev/null); "
-            "[ -n \"$i\" ] && [ -d \"/sys/class/net/$i\" ] && case \" $WL_IFACES \" in *\" $i \"*) ;; *) WL_IFACES=\"$WL_IFACES $i\" ;; esac; "
+            "[ -n \"$i\" ] && [ -d \"/sys/class/net/$i\" ] && { "
+            "case \" $WL_IFACES \" in *\" $i \"*) ;; *) WL_IFACES=\"$WL_IFACES $i\"; ALL_WL_IFACES=\"$ALL_WL_IFACES $i|main|wl${idx}\" ;; esac; "
+            "}; "
+            "for s in 1 2 3; do "
+            "gi=\"wl${idx}.${s}\"; "
+            "[ -d \"/sys/class/net/$gi\" ] && ALL_WL_IFACES=\"$ALL_WL_IFACES $gi|guest|wl${idx}.${s}\"; "
+            "done; "
             "done; "
             "[ -z \"$WL_IFACES\" ] && for i in eth5 eth6 eth7 eth8 eth9 eth10 wl0 wl1 wl2; do "
-            "[ -d \"/sys/class/net/$i\" ] && wl -i \"$i\" status >/dev/null 2>&1 && WL_IFACES=\"$WL_IFACES $i\"; "
+            "[ -d \"/sys/class/net/$i\" ] && wl -i \"$i\" status >/dev/null 2>&1 && { WL_IFACES=\"$WL_IFACES $i\"; ALL_WL_IFACES=\"$ALL_WL_IFACES $i|main|$i\"; }; "
             "done; "
             "echo '===ENTWARE==='; [ -d /opt/bin ] && echo 1 || echo 0; "
             "echo '===EXTENDNO==='; nvram get extendno 2>/dev/null; "
@@ -267,12 +273,16 @@ class SshService:
             "echo '===OPKG==='; /opt/bin/opkg list-installed 2>/dev/null | head -n 25 || true; "
             "echo '===USB==='; cat /sys/bus/usb/devices/*/product 2>/dev/null || true; "
             "echo '===WIFITECH==='; "
-            "for i in $WL_IFACES; do "
+            "for item in $ALL_WL_IFACES; do "
+            "i=${item%%|*}; rest=${item#*|}; kind=${rest%%|*}; unit=${rest#*|}; "
+            "ssid=$(nvram get ${unit}_ssid 2>/dev/null); "
+            "b=$(wl -i $i band 2>/dev/null || true); "
+            "echo \"BSS|$i|$kind|$unit|$b|$ssid\"; "
             "for m in $(wl -i $i assoclist 2>/dev/null | awk '{print $2}'); do "
             "info=$(wl -i $i sta_info $m 2>/dev/null); "
             "g='WiFi 4'; echo \"$info\" | grep -q 'HE' && g='WiFi 6'; "
             "[ \"$g\" = 'WiFi 4' ] && echo \"$info\" | grep -q 'VHT' && g='WiFi 5'; "
-            "echo \"$i|$m|$g\"; done; done; "
+            "echo \"STA|$i|$kind|$unit|$b|$ssid|$m|$g\"; done; done; "
             "echo '===BWDPI==='; "
             "if [ -f /jffs/.sys/TrafficAnalyzer/TrafficAnalyzer.db ] && command -v sqlite3 >/dev/null 2>&1; then "
             "sqlite3 -separator '|' /jffs/.sys/TrafficAnalyzer/TrafficAnalyzer.db "
@@ -402,7 +412,7 @@ class SshService:
             qos_enabled=nvram.get("qos_enable") == "1",
             eula_accepted=nvram.get("TM_EULA") == "1",
         )
-        wifi_standards = self._parse_wifi_tech(sections.get("WIFITECH", []))
+        wifi_standards, guest_macs, mac_band_map, bss_assoc_counts = self._parse_wifi_assoc(sections.get("WIFITECH", []))
         bwdpi_traffic = self._parse_bwdpi(sections.get("BWDPI", []))
 
         # Extract reliable WAN IP, Gateway, DNS & Proto from NVRAM + Linux routing/addr
@@ -448,6 +458,9 @@ class SshService:
             "addons_usb": addons_usb,
             "aiprotection": aiprotection,
             "wifi_standards": wifi_standards,
+            "guest_macs": guest_macs,
+            "mac_band_map": mac_band_map,
+            "bss_assoc_counts": bss_assoc_counts,
             "bwdpi_traffic": bwdpi_traffic,
             "wan_fallback": {
                 "ip": wan_ip,
@@ -458,15 +471,37 @@ class SshService:
             **temps,
         }
 
-    @staticmethod
-    def _parse_wifi_tech(lines: list[str]) -> dict[str, str]:
-        mapping: dict[str, str] = {}
+    @classmethod
+    def _parse_wifi_assoc(
+        cls, lines: list[str]
+    ) -> tuple[dict[str, str], set[str], dict[str, str], dict[str, int]]:
+        standards: dict[str, str] = {}
+        guest_macs: set[str] = set()
+        mac_band_map: dict[str, str] = {}
+        bss_counts: dict[str, int] = {}
+
         for line in lines:
             parts = line.split("|")
-            if len(parts) == 3:
+            if parts[0] == "BSS" and len(parts) >= 6:
+                _, iface, kind, unit, band_h, ssid = parts[:6]
+                bss_counts.setdefault(f"unit:{unit}", 0)
+                if ssid:
+                    bss_counts.setdefault(f"ssid:{ssid}", 0)
+            elif parts[0] == "STA" and len(parts) >= 8:
+                _, iface, kind, unit, band_h, ssid, mac, gen = parts[:8]
+                mac_up = mac.strip().upper()
+                standards[mac_up] = gen.strip()
+                mac_band_map[mac_up] = cls._band_from_hint(iface, band_h, unit)
+                if kind == "guest" or "." in unit:
+                    guest_macs.add(mac_up)
+                bss_counts[f"unit:{unit}"] = bss_counts.get(f"unit:{unit}", 0) + 1
+                if ssid:
+                    bss_counts[f"ssid:{ssid}"] = bss_counts.get(f"ssid:{ssid}", 0) + 1
+            elif len(parts) == 3:
                 _, mac, gen = parts
-                mapping[mac.strip().upper()] = gen.strip()
-        return mapping
+                standards[mac.strip().upper()] = gen.strip()
+
+        return standards, guest_macs, mac_band_map, bss_counts
 
     @staticmethod
     def _parse_bwdpi(lines: list[str]) -> TrafficOverview | None:
@@ -540,13 +575,21 @@ class SshService:
     def _band_from_hint(iface: str, band_hint: str, text: str) -> str:
         low_b = (band_hint or "").lower()
         low_t = (text or "").lower()
+        low_i = (iface or "").lower()
         if "6g" in low_b or "6ghz" in low_t:
             return "6GHz"
         if low_b.startswith("a") or "5ghz" in low_t:
             return "5GHz"
         if low_b.startswith("b") or "2.4ghz" in low_t:
             return "2.4GHz"
-        return "5GHz" if iface.endswith(("7", "8", "1")) else "2.4GHz"
+        # Guest VIFs follow wl<idx>.<slot> (wl0.1 = 2.4GHz, wl1.1 = 5GHz)
+        if low_i.startswith("wl0") or low_t.startswith("wl0"):
+            return "2.4GHz"
+        if low_i.startswith("wl1") or low_t.startswith("wl1"):
+            return "5GHz"
+        if low_i.startswith("wl2") or low_t.startswith("wl2"):
+            return "6GHz" if "6" in low_b else "5GHz"
+        return "5GHz" if low_i.endswith(("7", "8")) else "2.4GHz"
 
     @classmethod
     def _parse_radios_dynamic(cls, lines: list[str]) -> tuple[list[RadioStatus], dict[str, float]]:
@@ -1167,7 +1210,10 @@ class SshService:
                 "for idx in 0 1 2 3; do "
                 "i=$(nvram get wl${idx}_ifname 2>/dev/null); "
                 f"[ -n \"$i\" ] && {{ echo \"---STA|$i|$(wl -i $i band 2>/dev/null || true)---\"; wl -i $i sta_info {mac_up} 2>/dev/null || true; }}; "
-                "done"
+                "for s in 1 2 3; do "
+                "gi=\"wl${idx}.${s}\"; "
+                f"[ -d \"/sys/class/net/$gi\" ] && {{ echo \"---STA|$gi|$(wl -i $gi band 2>/dev/null || true)|Gast---\"; wl -i $gi sta_info {mac_up} 2>/dev/null || true; }}; "
+                "done; done"
             ),
             f"echo '===LEASE==='; grep -i {shlex.quote(mac_up)} /var/lib/misc/dnsmasq.leases 2>/dev/null | head -n 1 || true",
         ]
@@ -1242,13 +1288,16 @@ class SshService:
                 meta = line.strip("-").split("|")
                 cur_if = meta[1] if len(meta) > 1 else ""
                 cur_band_h = meta[2] if len(meta) > 2 else ""
-                sta_blocks.append((cur_if, cur_band_h, []))
+                is_gst = len(meta) > 3 and meta[3] == "Gast"
+                sta_blocks.append((cur_if, cur_band_h + ("|Gast" if is_gst else ""), []))
             elif sta_blocks and not line.startswith("==="):
                 sta_blocks[-1][2].append(line)
         for iface_name, band_h, lines_blk in sta_blocks:
             if any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in lines_blk):
-                band_lbl = self._band_from_hint(iface_name, band_h, "")
-                wl_iface = f"{iface_name} ({band_lbl})"
+                is_gst = band_h.endswith("|Gast")
+                clean_bh = band_h.replace("|Gast", "")
+                band_lbl = self._band_from_hint(iface_name, clean_bh, "")
+                wl_iface = f"{iface_name} ({band_lbl}{' · Gast' if is_gst else ''})"
                 wl_lines = lines_blk
                 break
 

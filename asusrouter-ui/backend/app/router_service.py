@@ -489,6 +489,8 @@ class RouterService:
             clients_data,
             ssh_extras.get("mac_names", {}),
             ssh_extras.get("wifi_standards", {}),
+            guest_macs=ssh_extras.get("guest_macs"),
+            mac_band_map=ssh_extras.get("mac_band_map"),
         )
         self.history.record_clients_snapshot(clients, mono_now)
         if self.config.ssh_enabled and (mono_now - self._last_conntrack_sample) >= 30.0:
@@ -496,7 +498,12 @@ class RouterService:
             self._last_conntrack_sample = mono_now
             self._last_conntrack_dt = dt
             asyncio.create_task(self._sample_conntrack_bg(clients, wan_info.rx_mbps, wan_info.tx_mbps, dt))
-        wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
+        wlans = self._extract_wlans(
+            wlan_data,
+            gwlan_data,
+            clients,
+            bss_assoc_counts=ssh_extras.get("bss_assoc_counts"),
+        )
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
         ports = self._extract_ports(ports_data, ssh_extras.get("ssh_ports"))
@@ -669,6 +676,8 @@ class RouterService:
         clients_data: Any,
         mac_names: dict[str, str] | None = None,
         wifi_standards: dict[str, str] | None = None,
+        guest_macs: set[str] | None = None,
+        mac_band_map: dict[str, str] | None = None,
     ) -> list[ClientDevice]:
         items: list[ClientDevice] = []
         if not isinstance(clients_data, dict):
@@ -782,6 +791,16 @@ class RouterService:
             elif online and mem.get("connection_type"):
                 ctype = mem["connection_type"]
 
+            # Override Wi-Fi band & guest status using live wl assoclist from SSH when available
+            if mac_band_map and mac_up in mac_band_map:
+                ctype = mac_band_map[mac_up]
+                online = True
+                mem["connection_type"] = ctype
+
+            is_guest_client = bool(_get(conn_info, "guest", default=False)) or (
+                bool(guest_macs) and mac_up in guest_macs
+            )
+
             self._client_memory[mac_up] = mem
 
             items.append(
@@ -803,17 +822,37 @@ class RouterService:
                     blocked=(inet_state is False or "block" in internet_mode.lower()),
                     internet_mode=internet_mode,
                     vendor=final_vendor,
-                    guest=bool(_get(conn_info, "guest", default=False)),
+                    guest=is_guest_client,
                     wifi_standard=(wifi_standards.get(mac_up) if wifi_standards else None),
                 )
             )
         items.sort(key=lambda c: (not c.online, c.name.lower()))
         return items
 
+    @staticmethod
+    def _fmt_auth_mode(raw_auth: Any) -> str:
+        val = str(raw_auth or "").strip()
+        low = val.lower()
+        mapping = {
+            "open": "Open (Geen wachtwoord)",
+            "psk": "WPA-Personal",
+            "psk2": "WPA2-Personal",
+            "sae": "WPA3-Personal",
+            "psk2sae": "WPA2/WPA3-Personal",
+            "wpa": "WPA-Enterprise",
+            "wpa2": "WPA2-Enterprise",
+        }
+        return mapping.get(low, val or "WPA2/WPA3-Personal")
+
     def _extract_wlans(
-        self, wlan_data: Any, gwlan_data: Any, clients: list[ClientDevice]
+        self,
+        wlan_data: Any,
+        gwlan_data: Any,
+        clients: list[ClientDevice],
+        bss_assoc_counts: dict[str, int] | None = None,
     ) -> list[WlanNetwork]:
         items: list[WlanNetwork] = []
+        assoc_map = bss_assoc_counts or {}
         for source, is_guest in ((wlan_data, False), (gwlan_data, True)):
             if not isinstance(source, dict):
                 continue
@@ -821,23 +860,46 @@ class RouterService:
                 key_str = str(key).lower()
                 if "5" in key_str or "wl1" in key_str or "ac" in key_str:
                     band = "5GHz"
+                    wl_idx = 1
                 elif "6" in key_str or "wl2" in key_str:
                     band = "6GHz"
+                    wl_idx = 2
                 else:
                     band = "2.4GHz"
+                    wl_idx = 0
+
+                slot = _to_int(_get(raw, "id", "slot"), None)
+                if slot is None:
+                    m_slot = re.search(r"(\d+)$", key_str)
+                    slot = int(m_slot.group(1)) if (is_guest and m_slot) else 0
+
                 ssid = str(_get(raw, "ssid", default=f"ASUS_{band}"))
+                unit_key = f"wl{wl_idx}.{slot}" if (is_guest and slot > 0) else f"wl{wl_idx}"
+
+                if f"ssid:{ssid}" in assoc_map:
+                    c_count = assoc_map[f"ssid:{ssid}"]
+                elif f"unit:{unit_key}" in assoc_map:
+                    c_count = assoc_map[f"unit:{unit_key}"]
+                else:
+                    c_count = sum(
+                        1
+                        for c in clients
+                        if c.online and c.connection_type == band and c.guest == is_guest
+                    )
+
+                auth_raw = _get(raw, "auth_mode_x", "auth_mode", default="WPA2/WPA3-Personal")
                 items.append(
                     WlanNetwork(
                         id=f"{'g_' if is_guest else ''}{key_str}",
                         band=band,  # type: ignore[arg-type]
-                        slot=_to_int(_get(raw, "id", "slot"), 0) or 0,
+                        slot=slot,
                         ssid=ssid,
                         enabled=bool(_get(raw, "enabled", "state", "radio", default=True)),
                         is_guest=is_guest,
                         hidden=bool(_get(raw, "closed", "hidden", default=False)),
-                        auth_mode=str(_get(raw, "auth_mode_x", "auth_mode", default="WPA2/WPA3-Personal")),
+                        auth_mode=self._fmt_auth_mode(auth_raw),
                         password=_get(raw, "wpa_psk", "password"),
-                        clients_count=sum(1 for c in clients if c.connection_type == band and c.guest == is_guest),
+                        clients_count=c_count,
                         channel=_to_int(_get(raw, "channel")),
                     )
                 )
