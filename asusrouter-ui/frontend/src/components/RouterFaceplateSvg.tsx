@@ -9,14 +9,16 @@ export function RouterFaceplateSvg({
   ports: SwitchPortInfo[];
   ledEnabled: boolean;
 }) {
-  // Show 9 slots (1 WAN + 8 LAN) mimicking the RT-AX88U chassis
+  const ethPorts = ports.filter((p) => p.kind === 'wan' || p.kind === 'lan');
+  const usbPorts = ports.filter((p) => p.kind === 'usb');
+
   const slots: SwitchPortInfo[] =
-    ports.length > 0
-      ? ports.slice(0, 9)
+    ethPorts.length > 0
+      ? ethPorts.slice(0, 9)
       : [
           { id: 'wan', label: 'WAN', kind: 'wan', up: true, speed_mbps: 1000, duplex: 'Full' },
           ...Array.from({ length: 8 }, (_, i) => ({
-            id: `lan${i + 1}`,
+            id: `lan_${i + 1}`,
             label: `LAN ${i + 1}`,
             kind: 'lan' as const,
             up: false,
@@ -35,11 +37,11 @@ export function RouterFaceplateSvg({
               ledEnabled ? 'bg-sky-400 shadow-[0_0_6px_#38BDF8]' : 'bg-slate-700'
             }`}
           />
-          {ledEnabled ? 'Status LEDs Aan' : 'LEDs Uit'}
+          {ledEnabled ? 'LEDs Aan' : 'LEDs Uit'}
         </span>
       </div>
 
-      {/* Physical RJ45 port bar */}
+      {/* Physical RJ45 port bar (WAN + LAN 1..8) */}
       <div className="flex items-center justify-between gap-1 rounded-lg border border-slate-800 bg-[#090C12] px-2 py-2">
         {slots.map((port) => {
           const activeColor = !port.up
@@ -78,6 +80,25 @@ export function RouterFaceplateSvg({
           );
         })}
       </div>
+
+      {/* USB Ports Row */}
+      {usbPorts.length > 0 && (
+        <div className="mt-2 flex items-center gap-1.5">
+          {usbPorts.map((u) => (
+            <div
+              key={u.id}
+              className={`flex flex-1 items-center justify-between rounded-lg border px-2.5 py-1 text-[10px] ${
+                u.up
+                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                  : 'border-slate-800 bg-slate-900/60 text-slate-500'
+              }`}
+            >
+              <span className="font-semibold">{u.label}</span>
+              <span>{u.up ? 'Aangesloten' : 'Leeg'}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

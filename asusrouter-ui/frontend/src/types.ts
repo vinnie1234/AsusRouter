@@ -70,7 +70,7 @@ export interface SpeedTestResult {
 export interface SwitchPortInfo {
   id: string;
   label: string;
-  kind: 'wan' | 'lan';
+  kind: 'wan' | 'lan' | 'usb';
   up: boolean;
   speed_mbps: number;
   duplex: string;

@@ -1001,19 +1001,35 @@ class RouterService:
         self, ports_data: Any, ssh_ports: list[SwitchPortInfo] | None
     ) -> list[SwitchPortInfo]:
         result: list[SwitchPortInfo] = []
+        seen_ids: set[str] = set()
         if isinstance(ports_data, dict):
-            # asusrouter AsusData.PORTS returns {PortType.WAN: {...}, PortType.LAN: {...}} or flat port dicts
+            # asusrouter AsusData.PORTS returns {PortType.WAN: {...}, PortType.LAN: {...}, PortType.USB: {...}}
             for ptype, group in ports_data.items():
                 ptype_str = str(getattr(ptype, "value", ptype)).lower()
-                kind = "wan" if "wan" in ptype_str else "lan"
+                if "usb" in ptype_str:
+                    kind = "usb"
+                elif "wan" in ptype_str:
+                    kind = "wan"
+                else:
+                    kind = "lan"
+
                 if isinstance(group, dict):
                     for pid, pinfo in group.items():
+                        port_key = f"{kind}_{pid}"
+                        if port_key in seen_ids:
+                            continue
+                        seen_ids.add(port_key)
                         link_rate = _to_int(_get(pinfo, "link_rate", "speed", default=0), 0) or 0
                         plugged = bool(_get(pinfo, "plugged", "state", "up", default=link_rate > 0))
-                        label = "WAN" if kind == "wan" else f"LAN {pid}"
+                        if kind == "wan":
+                            label = "WAN" if len(group) <= 1 else f"WAN {pid}"
+                        elif kind == "usb":
+                            label = f"USB {pid}"
+                        else:
+                            label = f"LAN {pid}"
                         result.append(
                             SwitchPortInfo(
-                                id=f"{kind}_{pid}",
+                                id=port_key,
                                 label=label,
                                 kind=kind,  # type: ignore[arg-type]
                                 up=plugged or link_rate > 0,
@@ -1022,8 +1038,8 @@ class RouterService:
                         )
         if not result and ssh_ports:
             return ssh_ports
-        # Sort WAN first, then LAN 1..8
-        result.sort(key=lambda p: (0 if p.kind == "wan" else 1, p.id))
+        order_map = {"wan": 0, "lan": 1, "usb": 2}
+        result.sort(key=lambda p: (order_map.get(p.kind, 3), _to_int(p.id.split("_")[-1], 99) or 99))
         return result
 
     def _build_radios(

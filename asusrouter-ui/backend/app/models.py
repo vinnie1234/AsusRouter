@@ -76,7 +76,7 @@ class SpeedTestResult(BaseModel):
 class SwitchPortInfo(BaseModel):
     id: str
     label: str
-    kind: Literal["wan", "lan"] = "lan"
+    kind: Literal["wan", "lan", "usb"] = "lan"
     up: bool = False
     speed_mbps: int = 0
     duplex: str = "Full"
