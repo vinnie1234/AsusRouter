@@ -365,8 +365,8 @@ export function SystemView({
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-emerald-400" />
             <h3 className="text-sm font-semibold text-white">Merlin Systeemlog (/tmp/syslog.log)</h3>
-            <Badge tone={ssh.connected ? 'emerald' : 'neutral'}>
-              {ssh.connected ? 'SSH Verbonden' : connection.mode === 'demo' ? 'Demo' : 'SSH Uit'}
+            <Badge tone={ssh.connected ? 'emerald' : ssh.enabled ? 'rose' : 'neutral'}>
+              {ssh.connected ? 'SSH Verbonden' : connection.mode === 'demo' ? 'Demo' : ssh.enabled ? 'SSH Fout' : 'SSH Uit'}
             </Badge>
           </div>
           <div className="flex items-center gap-2">
@@ -391,6 +391,10 @@ export function SystemView({
         {logsError ? (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-400">
             {logsError}
+          </div>
+        ) : ssh.enabled && !ssh.connected && ssh.error ? (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+            <strong>SSH verbindingsfout:</strong> {ssh.error}
           </div>
         ) : (
           <div className="max-h-72 overflow-auto rounded-xl border border-slate-800 bg-[#07090D] p-3 font-mono text-[11px] leading-relaxed text-slate-300">

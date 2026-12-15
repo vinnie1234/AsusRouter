@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
+import logging
 from pathlib import Path
 import re
 import shlex
@@ -17,6 +18,8 @@ except Exception:
     pass
 
 import asyncssh
+
+logger = logging.getLogger(__name__)
 
 from .config import AppConfig
 from .models import (
@@ -83,13 +86,17 @@ class SshService:
             "port": self.config.ssh_port,
             "username": self.config.ssh_username or self.config.router_username,
             "known_hosts": None,
+            "agent_path": None,
             "connect_timeout": 6,
         }
         if self.config.ssh_private_key.strip():
             key_str = _normalize_private_key(self.config.ssh_private_key)
             kwargs["client_keys"] = [asyncssh.import_private_key(key_str)]
-        elif self.config.ssh_password:
-            kwargs["password"] = self.config.ssh_password
+        else:
+            pwd = self.config.ssh_password or self.config.router_password
+            if pwd:
+                kwargs["password"] = pwd
+                kwargs["preferred_auth"] = ["password", "keyboard-interactive"]
         return kwargs
 
     async def _run_command(self, command: str, timeout: int = 10) -> str:
@@ -158,6 +165,13 @@ class SshService:
             return status, parsed
         except Exception as exc:
             self._last_error = str(exc)
+            logger.warning(
+                "SSH connection to %s:%s (user=%s) failed: %s",
+                self.config.router_host,
+                self.config.ssh_port,
+                self.config.ssh_username or self.config.router_username,
+                exc,
+            )
             return (
                 SshStatus(
                     enabled=True,

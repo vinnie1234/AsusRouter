@@ -210,10 +210,28 @@ export default function App() {
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
                 <span>SSH</span>
-                <span className={sshReady ? 'text-emerald-400' : 'text-slate-500'}>
-                  {sshReady ? 'Verbonden' : 'Uit'}
+                <span
+                  className={
+                    snapshot.ssh.connected || snapshot.connection.mode === 'demo'
+                      ? 'text-emerald-400'
+                      : snapshot.ssh.enabled
+                        ? 'text-rose-400'
+                        : 'text-slate-500'
+                  }
+                  title={snapshot.ssh.error || undefined}
+                >
+                  {snapshot.ssh.connected || snapshot.connection.mode === 'demo'
+                    ? 'Verbonden'
+                    : snapshot.ssh.enabled
+                      ? 'Fout'
+                      : 'Uit'}
                 </span>
               </div>
+              {snapshot.ssh.enabled && !snapshot.ssh.connected && snapshot.ssh.error && (
+                <div className="mt-1 truncate text-[10px] text-rose-400" title={snapshot.ssh.error}>
+                  {snapshot.ssh.error}
+                </div>
+              )}
               <div className="mt-1 tabular-nums text-[11px] text-slate-500">
                 Host: {snapshot.connection.router_host}
               </div>

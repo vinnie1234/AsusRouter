@@ -879,7 +879,15 @@ class RouterService:
                 note="Schakel LAN-only SSH in voor extra Wi-Fi radio-stats, TX/RX bytes, DHCP-lease en actieve sessies.",
             )
 
-        return await self.ssh.get_client_live_details(mac, ip)
+        try:
+            return await self.ssh.get_client_live_details(mac, ip)
+        except Exception as exc:
+            return ClientLiveDetail(
+                mac=mac.upper(),
+                ip=ip,
+                ssh_used=False,
+                note=f"SSH-fout ({self.config.router_host}:{self.config.ssh_port}): {exc}",
+            )
 
     async def get_diagnostics(self) -> dict:
         if self.is_demo_mode:
