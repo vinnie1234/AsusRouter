@@ -395,14 +395,14 @@ class SshService:
 
         # Extract reliable WAN IP, Gateway, DNS & Proto from NVRAM + Linux routing/addr
         wan_ip = next(
-            (nv.get(k, "") for k in ("wan0_realip_ip", "wan0_ipaddr", "wan_ipaddr") if nv.get(k) and nv.get(k) != "0.0.0.0"),
+            (nvram.get(k, "") for k in ("wan0_realip_ip", "wan0_ipaddr", "wan_ipaddr") if nvram.get(k) and nvram.get(k) != "0.0.0.0"),
             "",
         )
         wan_gw = next(
-            (nv.get(k, "") for k in ("wan0_gateway", "wan_gateway") if nv.get(k) and nv.get(k) != "0.0.0.0"),
+            (nvram.get(k, "") for k in ("wan0_gateway", "wan_gateway") if nvram.get(k) and nvram.get(k) != "0.0.0.0"),
             "",
         )
-        wan_ifname = nv.get("wan0_ifname") or nv.get("wan_ifname") or ""
+        wan_ifname = nvram.get("wan0_ifname") or nvram.get("wan_ifname") or ""
         for r in settings.routes:
             if r.destination == "default" and r.gateway:
                 if not wan_gw:
@@ -415,9 +415,9 @@ class SshService:
                 if m_addr:
                     wan_ip = m_addr.group(1)
                     break
-        wan_dns_raw = nv.get("wan0_dns") or nv.get("wan_dns") or ""
+        wan_dns_raw = nvram.get("wan0_dns") or nvram.get("wan_dns") or ""
         wan_dns = [d.strip() for d in wan_dns_raw.split() if d.strip() and d.strip() != "0.0.0.0"]
-        wan_proto = (nv.get("wan0_proto") or nv.get("wan_proto") or "").upper()
+        wan_proto = (nvram.get("wan0_proto") or nvram.get("wan_proto") or "").upper()
 
         return {
             "entware": entware,
