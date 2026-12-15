@@ -26,6 +26,7 @@ from .models import (
     StaticLeaseDeleteRequest,
     StaticLeaseRequest,
     SystemConfigUpdateRequest,
+    VlanIptvUpdateRequest,
     VpnActionRequest,
     WlanActionRequest,
     WlanEditRequest,
@@ -279,6 +280,14 @@ async def settings_security(payload: SecurityUpdateRequest) -> ActionResponse:
 async def settings_system(payload: SystemConfigUpdateRequest) -> ActionResponse:
     try:
         return await router_service.update_system_config(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/vlan-iptv", response_model=ActionResponse)
+async def settings_vlan_iptv(payload: VlanIptvUpdateRequest) -> ActionResponse:
+    try:
+        return await router_service.update_vlan_iptv(payload)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

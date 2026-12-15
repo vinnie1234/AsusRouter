@@ -44,6 +44,7 @@ from .models import (
     SystemMetrics,
     TelemetryPoint,
     TrafficOverview,
+    VlanIptvUpdateRequest,
     VpnItem,
     WanInfo,
     WifiTechBucket,
@@ -1556,3 +1557,19 @@ class RouterService:
         await self.ssh.rename_client(mac, name)
         await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Apparaatnaam opgeslagen als {name}")
+
+    async def update_vlan_iptv(self, req: VlanIptvUpdateRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            vi = self.demo.settings.vlan_iptv
+            vi.wan_tag_profile = req.wan_tag_profile
+            vi.internet_vid = req.internet_vid
+            vi.internet_prio = req.internet_prio
+            vi.iptv_vid = req.iptv_vid
+            vi.voip_vid = req.voip_vid
+            vi.stb_port = req.stb_port
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="WAN VLAN / IPTV instellingen opgeslagen (demo)")
+
+        await self.ssh.update_vlan_iptv(req)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message="WAN VLAN / IPTV instellingen opgeslagen en netwerk herstart")

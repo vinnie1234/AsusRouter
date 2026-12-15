@@ -327,12 +327,48 @@ class StorageVolume(BaseModel):
     use_percent: str
 
 
+class VlanInterfaceInfo(BaseModel):
+    name: str
+    parent: str = ""
+    vlan_id: int | None = None
+    ip_cidr: str = ""
+    state: str = "UP"
+
+
+class BridgeInfo(BaseModel):
+    name: str
+    ip_cidr: str = ""
+    interfaces: list[str] = Field(default_factory=list)
+
+
+class VlanIptvSettings(BaseModel):
+    wan_tag_profile: str = "none"
+    internet_vid: str = ""
+    internet_prio: str = "0"
+    iptv_vid: str = ""
+    voip_vid: str = ""
+    stb_port: str = "0"
+    vlan_interfaces: list[VlanInterfaceInfo] = Field(default_factory=list)
+    bridges: list[BridgeInfo] = Field(default_factory=list)
+    sdn_vlans_raw: list[str] = Field(default_factory=list)
+
+
+class RouteEntry(BaseModel):
+    destination: str
+    gateway: str = ""
+    dev: str = ""
+    raw: str = ""
+
+
 class RouterSettingsBundle(BaseModel):
     loaded_via_ssh: bool = False
     ssh_error: str | None = None
     dhcp_dns: DhcpDnsSettings = Field(default_factory=DhcpDnsSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     system_config: SystemConfigSettings = Field(default_factory=SystemConfigSettings)
+    vlan_iptv: VlanIptvSettings = Field(default_factory=VlanIptvSettings)
+    routes: list[RouteEntry] = Field(default_factory=list)
+    jffs_scripts: list[str] = Field(default_factory=list)
     storage: list[StorageVolume] = Field(default_factory=list)
 
 
@@ -483,6 +519,15 @@ class SystemConfigUpdateRequest(BaseModel):
     ntp_server: str
     reboot_schedule_enabled: bool
     smart_connect: bool
+
+
+class VlanIptvUpdateRequest(BaseModel):
+    wan_tag_profile: str = "none"
+    internet_vid: str = ""
+    internet_prio: str = "0"
+    iptv_vid: str = ""
+    voip_vid: str = ""
+    stb_port: str = "0"
 
 
 class ActionResponse(BaseModel):

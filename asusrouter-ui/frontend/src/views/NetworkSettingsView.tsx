@@ -1,7 +1,29 @@
 import { useEffect, useState } from 'react';
-import { Globe, Network, Plus, Save, Server, Shield, Trash2 } from 'lucide-react';
+import { Globe, Layers, Network, Plus, Route, Save, Server, Shield, Trash2 } from 'lucide-react';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
-import type { RouterSnapshot } from '../types';
+import type { RouterSnapshot, VlanIptvSettings } from '../types';
+
+const DEFAULT_VLAN_IPTV: VlanIptvSettings = {
+  wan_tag_profile: 'none',
+  internet_vid: '',
+  internet_prio: '0',
+  iptv_vid: '',
+  voip_vid: '',
+  stb_port: '0',
+  vlan_interfaces: [],
+  bridges: [],
+  sdn_vlans_raw: [],
+};
+
+const WAN_TAG_OPTIONS: { value: string; label: string }[] = [
+  { value: 'none', label: 'Geen (Standaard)' },
+  { value: 'manual', label: 'Handmatig (Manual)' },
+  { value: 'kpn_nl', label: 'KPN / XS4ALL (NL)' },
+  { value: 'tmobile_nl', label: 'Odido / T-Mobile (NL)' },
+  { value: 'hinet', label: 'HiNet / VDSL' },
+  { value: 'singtel_mio', label: 'SingTel mio' },
+  { value: 'unifi_home', label: 'Unifi Home' },
+];
 
 export function NetworkSettingsView({
   snapshot,
@@ -12,6 +34,7 @@ export function NetworkSettingsView({
   onAddPortForward,
   onDeletePortForward,
   onSaveSecurity,
+  onSaveVlanIptv,
 }: {
   snapshot: RouterSnapshot;
   busyKey: string | null;
@@ -46,12 +69,30 @@ export function NetworkSettingsView({
     wan_web_access: boolean;
     port_forwarding_enabled: boolean;
   }) => void;
+  onSaveVlanIptv: (payload: {
+    wan_tag_profile: string;
+    internet_vid: string;
+    internet_prio: string;
+    iptv_vid: string;
+    voip_vid: string;
+    stb_port: string;
+  }) => void;
 }) {
   const { settings, port_forwards, connection } = snapshot;
   const sshReady = settings.loaded_via_ssh || connection.mode === 'demo';
+  const vlanIptv = settings.vlan_iptv ?? DEFAULT_VLAN_IPTV;
+  const routes = settings.routes ?? [];
 
   const [dhcpForm, setDhcpForm] = useState(settings.dhcp_dns);
   const [secForm, setSecForm] = useState(settings.security);
+  const [vlanForm, setVlanForm] = useState({
+    wan_tag_profile: vlanIptv.wan_tag_profile,
+    internet_vid: vlanIptv.internet_vid,
+    internet_prio: vlanIptv.internet_prio,
+    iptv_vid: vlanIptv.iptv_vid,
+    voip_vid: vlanIptv.voip_vid,
+    stb_port: vlanIptv.stb_port,
+  });
 
   const [newMac, setNewMac] = useState('');
   const [newIp, setNewIp] = useState('');
@@ -66,6 +107,15 @@ export function NetworkSettingsView({
   useEffect(() => {
     setDhcpForm(settings.dhcp_dns);
     setSecForm(settings.security);
+    const nextVlan = settings.vlan_iptv ?? DEFAULT_VLAN_IPTV;
+    setVlanForm({
+      wan_tag_profile: nextVlan.wan_tag_profile,
+      internet_vid: nextVlan.internet_vid,
+      internet_prio: nextVlan.internet_prio,
+      iptv_vid: nextVlan.iptv_vid,
+      voip_vid: nextVlan.voip_vid,
+      stb_port: nextVlan.stb_port,
+    });
   }, [settings]);
 
   return (
@@ -435,6 +485,215 @@ export function NetworkSettingsView({
               />
             </div>
           ))}
+        </div>
+      </Card>
+
+      {/* VLANs, Linux Bridges & WAN IPTV Tagging */}
+      <Card className="p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-violet-400" />
+            <h3 className="text-sm font-semibold text-white">VLANs, Bridges & WAN IPTV</h3>
+            <Badge tone="neutral">{vlanIptv.bridges.length} bridges</Badge>
+            <Badge tone="sky">{vlanIptv.vlan_interfaces.length} VLAN interfaces</Badge>
+          </div>
+          <button
+            type="button"
+            disabled={!sshReady || busyKey === 'vlan-iptv'}
+            onClick={() => onSaveVlanIptv(vlanForm)}
+            className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
+          >
+            <Save className="h-3.5 w-3.5" />
+            VLAN / IPTV Opslaan
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-slate-400">ISP / WAN VLAN Profiel</span>
+            <select
+              disabled={!sshReady}
+              value={vlanForm.wan_tag_profile}
+              onChange={(e) => setVlanForm({ ...vlanForm, wan_tag_profile: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-white outline-none focus:border-sky-500"
+            >
+              {WAN_TAG_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+              {!WAN_TAG_OPTIONS.some((o) => o.value === vlanForm.wan_tag_profile) && vlanForm.wan_tag_profile && (
+                <option value={vlanForm.wan_tag_profile}>{vlanForm.wan_tag_profile}</option>
+              )}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">Internet VLAN ID (VID)</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              placeholder="bijv. 6 of 300"
+              value={vlanForm.internet_vid}
+              onChange={(e) => setVlanForm({ ...vlanForm, internet_vid: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">Internet 802.1Q Prio (0-7)</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              placeholder="0"
+              value={vlanForm.internet_prio}
+              onChange={(e) => setVlanForm({ ...vlanForm, internet_prio: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">IPTV VLAN ID (VID)</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              placeholder="bijv. 4"
+              value={vlanForm.iptv_vid}
+              onChange={(e) => setVlanForm({ ...vlanForm, iptv_vid: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">VoIP VLAN ID (VID)</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              placeholder="optioneel"
+              value={vlanForm.voip_vid}
+              onChange={(e) => setVlanForm({ ...vlanForm, voip_vid: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">IPTV STB Poort-toewijzing</span>
+            <select
+              disabled={!sshReady}
+              value={vlanForm.stb_port}
+              onChange={(e) => setVlanForm({ ...vlanForm, stb_port: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-white outline-none focus:border-sky-500"
+            >
+              <option value="0">Geen (0)</option>
+              <option value="1">LAN 1</option>
+              <option value="2">LAN 2</option>
+              <option value="3">LAN 3</option>
+              <option value="4">LAN 4</option>
+              <option value="5">LAN 1 + LAN 2</option>
+              <option value="6">LAN 3 + LAN 4</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+            <div className="mb-2 font-semibold text-slate-200">Actieve Linux Bridges (LAN / Gastnetwerken)</div>
+            <div className="space-y-2">
+              {vlanIptv.bridges.map((br) => (
+                <div key={br.name} className="rounded-lg border border-slate-800/80 bg-[#0B0F17] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-white">{br.name}</span>
+                    <span className="font-mono text-sky-300">{br.ip_cidr || 'Geen IPv4'}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {br.interfaces.length > 0 ? (
+                      br.interfaces.map((iface) => (
+                        <Badge key={iface} tone="neutral">
+                          {iface}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-slate-500">Geen poorten gekoppeld</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {vlanIptv.bridges.length === 0 && (
+                <div className="text-slate-500">Geen bridges gedetecteerd (SSH vereist).</div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+            <div className="mb-2 font-semibold text-slate-200">802.1Q VLAN Interfaces & NVRAM Regels</div>
+            <div className="space-y-2">
+              {vlanIptv.vlan_interfaces.map((vi) => (
+                <div key={vi.name} className="flex items-center justify-between rounded-lg border border-slate-800/80 bg-[#0B0F17] px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-white">{vi.name}</span>
+                    {vi.vlan_id !== null && <Badge tone="sky">VID {vi.vlan_id}</Badge>}
+                    {vi.parent && <span className="text-slate-400">via {vi.parent}</span>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-slate-300">{vi.ip_cidr || '—'}</span>
+                    <Badge tone={vi.state === 'UP' ? 'emerald' : 'neutral'}>{vi.state}</Badge>
+                  </div>
+                </div>
+              ))}
+              {vlanIptv.vlan_interfaces.length === 0 && (
+                <div className="text-slate-500">Geen 802.1Q sub-interfaces actief op de router.</div>
+              )}
+              {vlanIptv.sdn_vlans_raw.length > 0 && (
+                <div className="mt-2 border-t border-slate-800 pt-2">
+                  <div className="mb-1 text-[11px] text-slate-400">NVRAM VLAN / SDN Regels</div>
+                  <div className="space-y-1 font-mono text-[11px] text-slate-300">
+                    {vlanIptv.sdn_vlans_raw.map((rule, i) => (
+                      <div key={i} className="truncate rounded bg-slate-900 px-2 py-1">
+                        {rule}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* Active Routing Table */}
+      <Card className="p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Route className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-sm font-semibold text-white">Actieve Routing Tabel ({routes.length})</h3>
+          </div>
+          <span className="text-[11px] text-slate-400">Kernel ip route show</span>
+        </div>
+        <div className="max-h-64 overflow-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <tr>
+                <th className="py-2 pr-3">Bestemming</th>
+                <th className="py-2 pr-3">Gateway</th>
+                <th className="py-2 pr-3">Interface</th>
+                <th className="py-2">Kernel Route</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {routes.map((r, i) => (
+                <tr key={i} className="hover:bg-slate-900/40">
+                  <td className="py-2 pr-3 font-mono font-medium text-white">{r.destination}</td>
+                  <td className="py-2 pr-3 font-mono text-sky-300">{r.gateway || 'Direct'}</td>
+                  <td className="py-2 pr-3">
+                    {r.dev ? <Badge tone="neutral">{r.dev}</Badge> : '—'}
+                  </td>
+                  <td className="py-2 font-mono text-[11px] text-slate-400">{r.raw}</td>
+                </tr>
+              ))}
+              {routes.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="py-3 text-slate-500">
+                    Geen routes beschikbaar (SSH vereist).
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </Card>
     </div>

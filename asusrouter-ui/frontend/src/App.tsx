@@ -422,6 +422,9 @@ export default function App() {
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
                 }
+                onSaveVlanIptv={(payload) =>
+                  runAction('vlan-iptv', () => api.saveVlanIptv(payload))
+                }
               />
             )}
             {tab === 'vpn' && (

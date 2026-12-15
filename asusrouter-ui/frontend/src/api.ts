@@ -228,6 +228,19 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  saveVlanIptv: (payload: {
+    wan_tag_profile: string;
+    internet_vid: string;
+    internet_prio: string;
+    iptv_vid: string;
+    voip_vid: string;
+    stb_port: string;
+  }) =>
+    request<ActionResponse>('settings/vlan-iptv', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(
       enabled === undefined ? 'demo/toggle' : `demo/toggle?enabled=${enabled}`,

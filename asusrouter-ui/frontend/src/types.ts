@@ -323,6 +323,39 @@ export interface StorageVolume {
   use_percent: string;
 }
 
+export interface VlanInterfaceInfo {
+  name: string;
+  parent: string;
+  vlan_id: number | null;
+  ip_cidr: string;
+  state: string;
+}
+
+export interface BridgeInfo {
+  name: string;
+  ip_cidr: string;
+  interfaces: string[];
+}
+
+export interface VlanIptvSettings {
+  wan_tag_profile: string;
+  internet_vid: string;
+  internet_prio: string;
+  iptv_vid: string;
+  voip_vid: string;
+  stb_port: string;
+  vlan_interfaces: VlanInterfaceInfo[];
+  bridges: BridgeInfo[];
+  sdn_vlans_raw: string[];
+}
+
+export interface RouteEntry {
+  destination: string;
+  gateway: string;
+  dev: string;
+  raw: string;
+}
+
 export interface RouterSettingsBundle {
   loaded_via_ssh: boolean;
   ssh_error: string | null;
@@ -330,6 +363,9 @@ export interface RouterSettingsBundle {
   security: SecuritySettings;
   system_config: SystemConfigSettings;
   storage: StorageVolume[];
+  vlan_iptv?: VlanIptvSettings;
+  routes?: RouteEntry[];
+  jffs_scripts?: string[];
 }
 
 export interface FirmwareStatus {

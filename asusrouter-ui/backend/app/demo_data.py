@@ -6,6 +6,7 @@ import random
 from .models import (
     AddonsUsbInfo,
     AiProtectionInfo,
+    BridgeInfo,
     ClientDevice,
     ConnectionInfo,
     DhcpDnsSettings,
@@ -14,6 +15,7 @@ from .models import (
     MeshNode,
     PortForwardRule,
     RadioStatus,
+    RouteEntry,
     RouterSettingsBundle,
     RouterSnapshot,
     SecuritySettings,
@@ -26,6 +28,8 @@ from .models import (
     TelemetryPoint,
     TrafficAppEntry,
     TrafficOverview,
+    VlanInterfaceInfo,
+    VlanIptvSettings,
     VpnDirectorRule,
     VpnItem,
     WanInfo,
@@ -227,6 +231,30 @@ class DemoRouterSimulator:
             storage=[
                 StorageVolume(mount="/jffs", filesystem="/dev/mtdblock9", size="48.0M", used="8.4M", available="39.6M", use_percent="18%"),
             ],
+            vlan_iptv=VlanIptvSettings(
+                wan_tag_profile="kpn_nl",
+                internet_vid="6",
+                internet_prio="0",
+                iptv_vid="4",
+                voip_vid="",
+                stb_port="0",
+                vlan_interfaces=[
+                    VlanInterfaceInfo(name="eth0.6", parent="eth0", vlan_id=6, ip_cidr="82.161.x.x/22", state="UP"),
+                    VlanInterfaceInfo(name="eth0.4", parent="eth0", vlan_id=4, ip_cidr="10.148.x.x/21", state="UP"),
+                ],
+                bridges=[
+                    BridgeInfo(name="br0", ip_cidr="192.168.50.1/24", interfaces=["eth1", "eth2", "eth3", "eth4", "eth5", "eth6", "eth7"]),
+                    BridgeInfo(name="br1", ip_cidr="192.168.101.1/24", interfaces=["wl0.1", "wl1.1"]),
+                ],
+                sdn_vlans_raw=["1|Home|192.168.50.0/24", "52|Gast/IoT|192.168.101.0/24"],
+            ),
+            routes=[
+                RouteEntry(destination="default", gateway="82.161.0.1", dev="ppp0", raw="default via 82.161.0.1 dev ppp0"),
+                RouteEntry(destination="192.168.50.0/24", gateway="", dev="br0", raw="192.168.50.0/24 dev br0 proto kernel scope link src 192.168.50.1"),
+                RouteEntry(destination="192.168.101.0/24", gateway="", dev="br1", raw="192.168.101.0/24 dev br1 proto kernel scope link src 192.168.101.1"),
+                RouteEntry(destination="10.8.0.0/24", gateway="", dev="tun21", raw="10.8.0.0/24 dev tun21 proto kernel scope link src 10.8.0.1"),
+            ],
+            jffs_scripts=["services-start", "firewall-start", "nat-start"],
         )
 
         self.history: list[TelemetryPoint] = []

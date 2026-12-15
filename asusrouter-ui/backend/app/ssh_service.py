@@ -27,6 +27,7 @@ from .config import AppConfig
 from .models import (
     AddonsUsbInfo,
     AiProtectionInfo,
+    BridgeInfo,
     ClientConnectionEntry,
     ClientLiveDetail,
     DhcpDnsSettings,
@@ -36,6 +37,7 @@ from .models import (
     PortForwardAddRequest,
     PortForwardRule,
     RadioStatus,
+    RouteEntry,
     RouterSettingsBundle,
     SecuritySettings,
     SecurityUpdateRequest,
@@ -46,6 +48,9 @@ from .models import (
     SystemConfigUpdateRequest,
     TrafficAppEntry,
     TrafficOverview,
+    VlanInterfaceInfo,
+    VlanIptvSettings,
+    VlanIptvUpdateRequest,
     VpnDirectorRule,
 )
 
@@ -265,8 +270,15 @@ class SshService:
             "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
             "reboot_schedule_enable smart_connect_x TM_EULA wrs_protect_enable wrs_mals_enable "
-            "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable; do "
+            "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable "
+            "switch_wantag switch_wan0tagid switch_wan0prio switch_wan1tagid switch_wan2tagid switch_stb_x; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
+            "echo '===VLAN_NVRAM==='; nvram show 2>/dev/null | grep -E '^(vlan_rl|sdn_rl|subnet_rl)=' | head -n 10 || true; "
+            "echo '===ADDR4==='; ip -4 -o addr show 2>/dev/null || true; "
+            "echo '===VLAN_IF==='; ip -d link show type vlan 2>/dev/null || true; "
+            "echo '===BRCTL==='; brctl show 2>/dev/null || true; "
+            "echo '===ROUTES==='; ip route show 2>/dev/null | head -n 25 || true; "
+            "echo '===JFFS_SCRIPTS==='; ls /jffs/scripts/ 2>/dev/null || true; "
             "echo '===LEASES==='; cat /var/lib/misc/dnsmasq.leases 2>/dev/null || true; "
             "echo '===DF==='; df -h /jffs /tmp /mnt/* 2>/dev/null | tail -n +2"
         )
@@ -337,7 +349,17 @@ class SshService:
                 nvram[k.strip()] = v.strip()
 
         mac_names = self._collect_mac_names(nvram, sections.get("LEASES", []))
-        settings = self._build_settings_bundle(nvram, sections.get("DF", []), mac_names)
+        settings = self._build_settings_bundle(
+            nvram,
+            sections.get("DF", []),
+            mac_names,
+            addr_lines=sections.get("ADDR4", []),
+            vlan_if_lines=sections.get("VLAN_IF", []),
+            brctl_lines=sections.get("BRCTL", []),
+            vlan_nvram_lines=sections.get("VLAN_NVRAM", []),
+            route_lines=sections.get("ROUTES", []),
+            jffs_scripts=[x for x in sections.get("JFFS_SCRIPTS", []) if x],
+        )
         port_forwards = self._parse_vts_rulelist(
             nvram.get("vts_rulelist", ""),
             enabled=nvram.get("vts_enable_x", "1") == "1",
@@ -556,7 +578,16 @@ class SshService:
         return names
 
     def _build_settings_bundle(
-        self, nv: dict[str, str], df_lines: list[str], mac_names: dict[str, str]
+        self,
+        nv: dict[str, str],
+        df_lines: list[str],
+        mac_names: dict[str, str],
+        addr_lines: list[str] | None = None,
+        vlan_if_lines: list[str] | None = None,
+        brctl_lines: list[str] | None = None,
+        vlan_nvram_lines: list[str] | None = None,
+        route_lines: list[str] | None = None,
+        jffs_scripts: list[str] | None = None,
     ) -> RouterSettingsBundle:
         static_leases: list[DhcpStaticLease] = []
         for item in nv.get("dhcp_staticlist", "").split("<"):
@@ -607,6 +638,87 @@ class SshService:
         except ValueError:
             lease_int = 86400
 
+        # Map interface -> IPv4 CIDR
+        iface_ips: dict[str, str] = {}
+        for line in addr_lines or []:
+            m = re.match(r"^\d+:\s+([^\s:]+).*?\binet\s+([0-9./]+)", line)
+            if m:
+                iface_ips[m.group(1)] = m.group(2)
+
+        # Parse active VLAN interfaces
+        vlan_ifaces: list[VlanInterfaceInfo] = []
+        cur_vlan: VlanInterfaceInfo | None = None
+        for line in vlan_if_lines or []:
+            hdr = re.match(r"^\d+:\s+([^:@\s]+)(?:@([^\s:]+))?:\s+<([^>]*)>", line)
+            if hdr:
+                if cur_vlan is not None:
+                    vlan_ifaces.append(cur_vlan)
+                vname = hdr.group(1)
+                parent = hdr.group(2) or ""
+                flags = hdr.group(3)
+                cur_vlan = VlanInterfaceInfo(
+                    name=vname,
+                    parent=parent,
+                    ip_cidr=iface_ips.get(vname, ""),
+                    state="UP" if "UP" in flags else "DOWN",
+                )
+            elif cur_vlan is not None:
+                vid_m = re.search(r"\bvlan\s+protocol\s+\S+\s+id\s+(\d+)", line)
+                if vid_m:
+                    cur_vlan.vlan_id = int(vid_m.group(1))
+        if cur_vlan is not None:
+            vlan_ifaces.append(cur_vlan)
+
+        # Fallback: include any vlan*/eth*.* interfaces found in ip addr
+        known_vnames = {v.name for v in vlan_ifaces}
+        for ifname, cidr in iface_ips.items():
+            if ifname not in known_vnames and ("vlan" in ifname.lower() or "." in ifname):
+                vid_m = re.search(r"(?:vlan|\.)(\d+)", ifname)
+                vlan_ifaces.append(
+                    VlanInterfaceInfo(
+                        name=ifname,
+                        vlan_id=int(vid_m.group(1)) if vid_m else None,
+                        ip_cidr=cidr,
+                        state="UP",
+                    )
+                )
+
+        # Parse Linux bridges (brctl show)
+        bridges: list[BridgeInfo] = []
+        for line in brctl_lines or []:
+            if line.lower().startswith("bridge name"):
+                continue
+            cols = line.split()
+            if len(cols) >= 4:
+                bname = cols[0]
+                bridges.append(
+                    BridgeInfo(
+                        name=bname,
+                        ip_cidr=iface_ips.get(bname, ""),
+                        interfaces=[cols[3]],
+                    )
+                )
+            elif len(cols) == 1 and bridges:
+                bridges[-1].interfaces.append(cols[0])
+
+        # Parse routing table
+        routes: list[RouteEntry] = []
+        for line in route_lines or []:
+            parts = line.split()
+            if not parts:
+                continue
+            gw = ""
+            dev = ""
+            if "via" in parts:
+                idx = parts.index("via")
+                if idx + 1 < len(parts):
+                    gw = parts[idx + 1]
+            if "dev" in parts:
+                idx = parts.index("dev")
+                if idx + 1 < len(parts):
+                    dev = parts[idx + 1]
+            routes.append(RouteEntry(destination=parts[0], gateway=gw, dev=dev, raw=line))
+
         return RouterSettingsBundle(
             loaded_via_ssh=True,
             dhcp_dns=DhcpDnsSettings(
@@ -641,6 +753,19 @@ class SshService:
                 reboot_schedule_enabled=nv.get("reboot_schedule_enable", "0") == "1",
                 smart_connect=nv.get("smart_connect_x", "0") == "1",
             ),
+            vlan_iptv=VlanIptvSettings(
+                wan_tag_profile=nv.get("switch_wantag") or "none",
+                internet_vid=nv.get("switch_wan0tagid", ""),
+                internet_prio=nv.get("switch_wan0prio", "0") or "0",
+                iptv_vid=nv.get("switch_wan1tagid", ""),
+                voip_vid=nv.get("switch_wan2tagid", ""),
+                stb_port=nv.get("switch_stb_x", "0") or "0",
+                vlan_interfaces=vlan_ifaces,
+                bridges=bridges,
+                sdn_vlans_raw=[x for x in (vlan_nvram_lines or []) if "=" in x and x.partition("=")[2].strip()],
+            ),
+            routes=routes,
+            jffs_scripts=jffs_scripts or [],
             storage=storage,
         )
 
@@ -802,6 +927,26 @@ class SshService:
 
         await self._nvram_apply(pairs, ["wireless"])
 
+    async def update_vlan_iptv(self, req: VlanIptvUpdateRequest) -> None:
+        def _vid(v: str) -> str:
+            s = v.strip()
+            if not s:
+                return ""
+            num = int(s)
+            if num < 0 or num > 4094:
+                raise ValueError("VLAN ID moet tussen 0 en 4094 liggen")
+            return str(num)
+
+        pairs = {
+            "switch_wantag": _clean_nvram_text(req.wan_tag_profile, 32) or "none",
+            "switch_wan0tagid": _vid(req.internet_vid),
+            "switch_wan0prio": _vid(req.internet_prio or "0") or "0",
+            "switch_wan1tagid": _vid(req.iptv_vid),
+            "switch_wan2tagid": _vid(req.voip_vid),
+            "switch_stb_x": _vid(req.stb_port or "0") or "0",
+        }
+        await self._nvram_apply(pairs, [])
+
     async def update_system_config(self, req: SystemConfigUpdateRequest) -> None:
         pairs = {
             "computer_name": _clean_nvram_text(req.hostname, 32) or "RT-AX88U",
@@ -810,6 +955,26 @@ class SshService:
             "smart_connect_x": "1" if req.smart_connect else "0",
         }
         await self._nvram_apply(pairs, ["wireless"])
+
+    async def update_vlan_iptv(self, req: VlanIptvUpdateRequest) -> None:
+        def _vid(v: str) -> str:
+            s = v.strip()
+            if not s:
+                return ""
+            num = int(s)
+            if num < 0 or num > 4094:
+                raise ValueError("VLAN ID moet tussen 0 en 4094 liggen")
+            return str(num)
+
+        pairs = {
+            "switch_wantag": _clean_nvram_text(req.wan_tag_profile, 32) or "none",
+            "switch_wan0tagid": _vid(req.internet_vid),
+            "switch_wan0prio": _vid(req.internet_prio or "0") or "0",
+            "switch_wan1tagid": _vid(req.iptv_vid),
+            "switch_wan2tagid": _vid(req.voip_vid),
+            "switch_stb_x": _vid(req.stb_port or "0") or "0",
+        }
+        await self._nvram_apply(pairs, [])
 
     async def rename_client(self, mac: str, name: str) -> None:
         if not MAC_REGEX.match(mac):

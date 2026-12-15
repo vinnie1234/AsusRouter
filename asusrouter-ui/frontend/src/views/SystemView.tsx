@@ -359,15 +359,16 @@ export function SystemView({
         </Card>
       </div>
 
-      {/* AMTM, Entware & USB Devices */}
+      {/* AMTM, JFFS Scripts, Entware & USB Devices */}
       {(addons_usb.amtm_addons.length > 0 ||
         addons_usb.entware_total > 0 ||
-        addons_usb.usb_devices.length > 0) && (
+        addons_usb.usb_devices.length > 0 ||
+        (settings.jffs_scripts?.length ?? 0) > 0) && (
         <Card className="p-5">
           <h3 className="mb-3 text-sm font-semibold text-white">
-            AMTM Add-ons, Entware & USB-apparaten
+            AMTM Add-ons, JFFS Scripts, Entware & USB-apparaten
           </h3>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4 text-xs">
             <div>
               <div className="mb-1.5 text-slate-400">AMTM / JFFS Add-ons</div>
               <div className="flex flex-wrap gap-1.5">
@@ -379,6 +380,22 @@ export function SystemView({
                   ))
                 ) : (
                   <span className="text-slate-500">Geen AMTM add-ons</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-slate-400">
+                JFFS Scripts ({settings.jffs_scripts?.length ?? 0})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(settings.jffs_scripts?.length ?? 0) > 0 ? (
+                  settings.jffs_scripts!.map((script) => (
+                    <Badge key={script} tone="emerald">
+                      {script}
+                    </Badge>
+                  ))
+                ) : (
+                  <span className="text-slate-500">Geen /jffs/scripts/ gevonden</span>
                 )}
               </div>
             </div>
