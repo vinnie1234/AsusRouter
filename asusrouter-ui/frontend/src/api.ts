@@ -233,8 +233,15 @@ export const api = {
     internet_vid: string;
     internet_prio: string;
     iptv_vid: string;
+    iptv_prio: string;
     voip_vid: string;
     stb_port: string;
+    wan_proto?: string;
+    pppoe_username?: string;
+    pppoe_password?: string;
+    multicast_routing?: boolean;
+    igmp_snooping?: boolean;
+    restart_wan?: boolean;
   }) =>
     request<ActionResponse>('settings/vlan-iptv', {
       method: 'POST',

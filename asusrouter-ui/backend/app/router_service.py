@@ -1565,11 +1565,21 @@ class RouterService:
             vi.internet_vid = req.internet_vid
             vi.internet_prio = req.internet_prio
             vi.iptv_vid = req.iptv_vid
+            vi.iptv_prio = req.iptv_prio
             vi.voip_vid = req.voip_vid
             vi.stb_port = req.stb_port
+            if req.wan_proto:
+                vi.wan_proto = req.wan_proto
+            if req.pppoe_username is not None:
+                vi.pppoe_username = req.pppoe_username
+            if req.multicast_routing is not None:
+                vi.multicast_routing = req.multicast_routing
+            if req.igmp_snooping is not None:
+                vi.igmp_snooping = req.igmp_snooping
             await self.refresh_once()
-            return ActionResponse(ok=True, message="WAN VLAN / IPTV instellingen opgeslagen (demo)")
+            return ActionResponse(ok=True, message="Provider / VLAN / IPTV instellingen opgeslagen (demo)")
 
         await self.ssh.update_vlan_iptv(req)
         await self.refresh_once(force_heavy=True)
-        return ActionResponse(ok=True, message="WAN VLAN / IPTV instellingen opgeslagen en netwerk herstart")
+        suffix = " en WAN herstart" if req.restart_wan else ""
+        return ActionResponse(ok=True, message=f"Provider / VLAN / IPTV instellingen opgeslagen{suffix}")

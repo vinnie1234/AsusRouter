@@ -346,8 +346,13 @@ class VlanIptvSettings(BaseModel):
     internet_vid: str = ""
     internet_prio: str = "0"
     iptv_vid: str = ""
+    iptv_prio: str = "0"
     voip_vid: str = ""
     stb_port: str = "0"
+    wan_proto: str = "dhcp"
+    pppoe_username: str = ""
+    multicast_routing: bool = False
+    igmp_snooping: bool = True
     vlan_interfaces: list[VlanInterfaceInfo] = Field(default_factory=list)
     bridges: list[BridgeInfo] = Field(default_factory=list)
     sdn_vlans_raw: list[str] = Field(default_factory=list)
@@ -526,8 +531,15 @@ class VlanIptvUpdateRequest(BaseModel):
     internet_vid: str = ""
     internet_prio: str = "0"
     iptv_vid: str = ""
+    iptv_prio: str = "0"
     voip_vid: str = ""
     stb_port: str = "0"
+    wan_proto: str | None = None
+    pppoe_username: str | None = None
+    pppoe_password: str | None = None
+    multicast_routing: bool | None = None
+    igmp_snooping: bool | None = None
+    restart_wan: bool = True
 
 
 class ActionResponse(BaseModel):

@@ -342,8 +342,13 @@ export interface VlanIptvSettings {
   internet_vid: string;
   internet_prio: string;
   iptv_vid: string;
+  iptv_prio?: string;
   voip_vid: string;
   stb_port: string;
+  wan_proto?: string;
+  pppoe_username?: string;
+  multicast_routing?: boolean;
+  igmp_snooping?: boolean;
   vlan_interfaces: VlanInterfaceInfo[];
   bridges: BridgeInfo[];
   sdn_vlans_raw: string[];

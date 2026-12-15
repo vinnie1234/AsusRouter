@@ -271,7 +271,9 @@ class SshService:
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
             "reboot_schedule_enable smart_connect_x TM_EULA wrs_protect_enable wrs_mals_enable "
             "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable "
-            "switch_wantag switch_wan0tagid switch_wan0prio switch_wan1tagid switch_wan2tagid switch_stb_x; do "
+            "switch_wantag switch_wan0tagid switch_wan0prio switch_wan1tagid switch_wan1prio "
+            "switch_wan2tagid switch_stb_x wan_proto wan0_proto wan_pppoe_username wan0_pppoe_username "
+            "mr_enable_x emf_enable; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
             "echo '===VLAN_NVRAM==='; nvram show 2>/dev/null | grep -E '^(vlan_rl|sdn_rl|subnet_rl)=' | head -n 10 || true; "
             "echo '===ADDR4==='; ip -4 -o addr show 2>/dev/null || true; "
@@ -758,8 +760,13 @@ class SshService:
                 internet_vid=nv.get("switch_wan0tagid", ""),
                 internet_prio=nv.get("switch_wan0prio", "0") or "0",
                 iptv_vid=nv.get("switch_wan1tagid", ""),
+                iptv_prio=nv.get("switch_wan1prio", "0") or "0",
                 voip_vid=nv.get("switch_wan2tagid", ""),
                 stb_port=nv.get("switch_stb_x", "0") or "0",
+                wan_proto=(nv.get("wan0_proto") or nv.get("wan_proto") or "dhcp").lower(),
+                pppoe_username=nv.get("wan0_pppoe_username") or nv.get("wan_pppoe_username") or "",
+                multicast_routing=nv.get("mr_enable_x", "0") == "1",
+                igmp_snooping=nv.get("emf_enable", "1") == "1",
                 vlan_interfaces=vlan_ifaces,
                 bridges=bridges,
                 sdn_vlans_raw=[x for x in (vlan_nvram_lines or []) if "=" in x and x.partition("=")[2].strip()],
@@ -937,15 +944,44 @@ class SshService:
                 raise ValueError("VLAN ID moet tussen 0 en 4094 liggen")
             return str(num)
 
-        pairs = {
+        def _prio(v: str) -> str:
+            s = (v or "0").strip()
+            if not s:
+                return "0"
+            num = int(s)
+            if num < 0 or num > 7:
+                raise ValueError("802.1Q Prio moet tussen 0 en 7 liggen")
+            return str(num)
+
+        pairs: dict[str, str] = {
             "switch_wantag": _clean_nvram_text(req.wan_tag_profile, 32) or "none",
             "switch_wan0tagid": _vid(req.internet_vid),
-            "switch_wan0prio": _vid(req.internet_prio or "0") or "0",
+            "switch_wan0prio": _prio(req.internet_prio),
             "switch_wan1tagid": _vid(req.iptv_vid),
+            "switch_wan1prio": _prio(req.iptv_prio),
             "switch_wan2tagid": _vid(req.voip_vid),
-            "switch_stb_x": _vid(req.stb_port or "0") or "0",
+            "switch_stb_x": _clean_nvram_text(req.stb_port or "0", 4) or "0",
         }
-        await self._nvram_apply(pairs, [])
+        if req.wan_proto:
+            proto = req.wan_proto.strip().lower()
+            if proto not in ("dhcp", "pppoe", "static", "pptp", "l2tp"):
+                raise ValueError("Ongeldig WAN-protocol")
+            pairs["wan_proto"] = proto
+            pairs["wan0_proto"] = proto
+        if req.pppoe_username is not None:
+            clean_user = _clean_nvram_text(req.pppoe_username, 64)
+            pairs["wan_pppoe_username"] = clean_user
+            pairs["wan0_pppoe_username"] = clean_user
+        if req.pppoe_password is not None and req.pppoe_password.strip():
+            clean_pass = _clean_nvram_text(req.pppoe_password, 64)
+            pairs["wan_pppoe_passwd"] = clean_pass
+            pairs["wan0_pppoe_passwd"] = clean_pass
+        if req.multicast_routing is not None:
+            pairs["mr_enable_x"] = "1" if req.multicast_routing else "0"
+        if req.igmp_snooping is not None:
+            pairs["emf_enable"] = "1" if req.igmp_snooping else "0"
+
+        await self._nvram_apply(pairs, ["wan"] if req.restart_wan else [])
 
     async def update_system_config(self, req: SystemConfigUpdateRequest) -> None:
         pairs = {
@@ -955,26 +991,6 @@ class SshService:
             "smart_connect_x": "1" if req.smart_connect else "0",
         }
         await self._nvram_apply(pairs, ["wireless"])
-
-    async def update_vlan_iptv(self, req: VlanIptvUpdateRequest) -> None:
-        def _vid(v: str) -> str:
-            s = v.strip()
-            if not s:
-                return ""
-            num = int(s)
-            if num < 0 or num > 4094:
-                raise ValueError("VLAN ID moet tussen 0 en 4094 liggen")
-            return str(num)
-
-        pairs = {
-            "switch_wantag": _clean_nvram_text(req.wan_tag_profile, 32) or "none",
-            "switch_wan0tagid": _vid(req.internet_vid),
-            "switch_wan0prio": _vid(req.internet_prio or "0") or "0",
-            "switch_wan1tagid": _vid(req.iptv_vid),
-            "switch_wan2tagid": _vid(req.voip_vid),
-            "switch_stb_x": _vid(req.stb_port or "0") or "0",
-        }
-        await self._nvram_apply(pairs, [])
 
     async def rename_client(self, mac: str, name: str) -> None:
         if not MAC_REGEX.match(mac):

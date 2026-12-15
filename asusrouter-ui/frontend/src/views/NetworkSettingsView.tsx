@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Globe, Layers, Network, Plus, Route, Save, Server, Shield, Trash2 } from 'lucide-react';
+import { Check, Globe, Layers, Network, Plus, Route, Save, Server, Shield, Sparkles, Trash2 } from 'lucide-react';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
+import { NL_ISP_PRESETS, type NlIspPreset } from '../data/nlProviders';
 import type { RouterSnapshot, VlanIptvSettings } from '../types';
 
 const DEFAULT_VLAN_IPTV: VlanIptvSettings = {
@@ -8,18 +9,23 @@ const DEFAULT_VLAN_IPTV: VlanIptvSettings = {
   internet_vid: '',
   internet_prio: '0',
   iptv_vid: '',
+  iptv_prio: '0',
   voip_vid: '',
   stb_port: '0',
+  wan_proto: 'dhcp',
+  pppoe_username: '',
+  multicast_routing: false,
+  igmp_snooping: true,
   vlan_interfaces: [],
   bridges: [],
   sdn_vlans_raw: [],
 };
 
 const WAN_TAG_OPTIONS: { value: string; label: string }[] = [
-  { value: 'none', label: 'Geen (Standaard)' },
-  { value: 'manual', label: 'Handmatig (Manual)' },
-  { value: 'kpn_nl', label: 'KPN / XS4ALL (NL)' },
-  { value: 'tmobile_nl', label: 'Odido / T-Mobile (NL)' },
+  { value: 'none', label: 'Geen (Standaard / Ziggo)' },
+  { value: 'manual', label: 'Handmatig / Custom VLAN (Aanbevolen NL)' },
+  { value: 'kpn_nl', label: 'ASUS Preset: kpn_nl' },
+  { value: 'tmobile_nl', label: 'ASUS Preset: tmobile_nl' },
   { value: 'hinet', label: 'HiNet / VDSL' },
   { value: 'singtel_mio', label: 'SingTel mio' },
   { value: 'unifi_home', label: 'Unifi Home' },
@@ -74,8 +80,15 @@ export function NetworkSettingsView({
     internet_vid: string;
     internet_prio: string;
     iptv_vid: string;
+    iptv_prio: string;
     voip_vid: string;
     stb_port: string;
+    wan_proto?: string;
+    pppoe_username?: string;
+    pppoe_password?: string;
+    multicast_routing?: boolean;
+    igmp_snooping?: boolean;
+    restart_wan?: boolean;
   }) => void;
 }) {
   const { settings, port_forwards, connection } = snapshot;
@@ -85,13 +98,22 @@ export function NetworkSettingsView({
 
   const [dhcpForm, setDhcpForm] = useState(settings.dhcp_dns);
   const [secForm, setSecForm] = useState(settings.security);
+  const [selectedPreset, setSelectedPreset] = useState<NlIspPreset | null>(null);
+  const [showAllProviders, setShowAllProviders] = useState(false);
   const [vlanForm, setVlanForm] = useState({
     wan_tag_profile: vlanIptv.wan_tag_profile,
     internet_vid: vlanIptv.internet_vid,
     internet_prio: vlanIptv.internet_prio,
     iptv_vid: vlanIptv.iptv_vid,
+    iptv_prio: vlanIptv.iptv_prio ?? '0',
     voip_vid: vlanIptv.voip_vid,
     stb_port: vlanIptv.stb_port,
+    wan_proto: vlanIptv.wan_proto ?? 'dhcp',
+    pppoe_username: vlanIptv.pppoe_username ?? '',
+    pppoe_password: '',
+    multicast_routing: vlanIptv.multicast_routing ?? false,
+    igmp_snooping: vlanIptv.igmp_snooping ?? true,
+    restart_wan: true,
   });
 
   const [newMac, setNewMac] = useState('');
@@ -104,19 +126,69 @@ export function NetworkSettingsView({
   const [pfIp, setPfIp] = useState('');
   const [pfInt, setPfInt] = useState('');
 
+  const dhcpSig = JSON.stringify(settings.dhcp_dns);
+  const secSig = JSON.stringify(settings.security);
+  const vlanSig = JSON.stringify({
+    wan_tag_profile: vlanIptv.wan_tag_profile,
+    internet_vid: vlanIptv.internet_vid,
+    internet_prio: vlanIptv.internet_prio,
+    iptv_vid: vlanIptv.iptv_vid,
+    iptv_prio: vlanIptv.iptv_prio ?? '0',
+    voip_vid: vlanIptv.voip_vid,
+    stb_port: vlanIptv.stb_port,
+    wan_proto: vlanIptv.wan_proto ?? 'dhcp',
+    pppoe_username: vlanIptv.pppoe_username ?? '',
+    multicast_routing: vlanIptv.multicast_routing ?? false,
+    igmp_snooping: vlanIptv.igmp_snooping ?? true,
+  });
+
   useEffect(() => {
     setDhcpForm(settings.dhcp_dns);
+  }, [dhcpSig]);
+
+  useEffect(() => {
     setSecForm(settings.security);
-    const nextVlan = settings.vlan_iptv ?? DEFAULT_VLAN_IPTV;
-    setVlanForm({
-      wan_tag_profile: nextVlan.wan_tag_profile,
-      internet_vid: nextVlan.internet_vid,
-      internet_prio: nextVlan.internet_prio,
-      iptv_vid: nextVlan.iptv_vid,
-      voip_vid: nextVlan.voip_vid,
-      stb_port: nextVlan.stb_port,
-    });
-  }, [settings]);
+  }, [secSig]);
+
+  useEffect(() => {
+    setVlanForm((prev) => ({
+      ...prev,
+      wan_tag_profile: vlanIptv.wan_tag_profile,
+      internet_vid: vlanIptv.internet_vid,
+      internet_prio: vlanIptv.internet_prio,
+      iptv_vid: vlanIptv.iptv_vid,
+      iptv_prio: vlanIptv.iptv_prio ?? '0',
+      voip_vid: vlanIptv.voip_vid,
+      stb_port: vlanIptv.stb_port,
+      wan_proto: vlanIptv.wan_proto ?? 'dhcp',
+      pppoe_username: vlanIptv.pppoe_username ?? '',
+      multicast_routing: vlanIptv.multicast_routing ?? false,
+      igmp_snooping: vlanIptv.igmp_snooping ?? true,
+    }));
+  }, [vlanSig]);
+
+  const applyIspPreset = (preset: NlIspPreset) => {
+    setSelectedPreset(preset);
+    setVlanForm((prev) => ({
+      ...prev,
+      wan_tag_profile: preset.wan_tag_profile,
+      internet_vid: preset.internet_vid,
+      internet_prio: preset.internet_prio,
+      iptv_vid: preset.iptv_vid,
+      iptv_prio: preset.iptv_prio,
+      voip_vid: preset.voip_vid,
+      stb_port: preset.stb_port,
+      wan_proto: preset.wan_proto,
+      pppoe_username: preset.pppoe_username ?? prev.pppoe_username,
+      pppoe_password: preset.pppoe_password ?? prev.pppoe_password,
+      multicast_routing: preset.multicast_routing,
+      igmp_snooping: preset.igmp_snooping,
+    }));
+  };
+
+  const visiblePresets = showAllProviders
+    ? NL_ISP_PRESETS
+    : NL_ISP_PRESETS.filter((p) => p.category === 'populair');
 
   return (
     <div className="space-y-6">
@@ -493,7 +565,7 @@ export function NetworkSettingsView({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-violet-400" />
-            <h3 className="text-sm font-semibold text-white">VLANs, Bridges & WAN IPTV</h3>
+            <h3 className="text-sm font-semibold text-white">Nederlandse Provider Auto-Setup & VLAN / IPTV</h3>
             <Badge tone="neutral">{vlanIptv.bridges.length} bridges</Badge>
             <Badge tone="sky">{vlanIptv.vlan_interfaces.length} VLAN interfaces</Badge>
           </div>
@@ -504,11 +576,105 @@ export function NetworkSettingsView({
             className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
           >
             <Save className="h-3.5 w-3.5" />
-            VLAN / IPTV Opslaan
+            {selectedPreset ? `${selectedPreset.name} Toepassen` : 'VLAN / WAN / IPTV Opslaan'}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+        {/* Dutch ISP Auto-Setup Selector */}
+        <div className="mb-5 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-sky-400" />
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  1-Klik Nederlandse Provider Configuratie (Vrije Modemkeuze)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Kies je provider om direct het juiste WAN-protocol (DHCP/PPPoE), VLAN ID, 802.1Q Prio en IPTV/IGMP in te vullen.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAllProviders((v) => !v)}
+              className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-sky-500/50 hover:text-white"
+            >
+              {showAllProviders
+                ? 'Alleen populaire providers'
+                : `Alle NL providers tonen (${NL_ISP_PRESETS.length})`}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {visiblePresets.map((preset) => {
+              const isSelected = selectedPreset?.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={!sshReady}
+                  onClick={() => applyIspPreset(preset)}
+                  className={`cursor-pointer rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-40 ${
+                    isSelected
+                      ? 'border-sky-500 bg-sky-500/15 ring-1 ring-sky-500/40'
+                      : 'border-slate-800 bg-[#0B0F17] hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-xs font-semibold text-white">{preset.name}</span>
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                  </div>
+                  <div className="mt-0.5 truncate text-[10px] text-slate-400">{preset.subtitle}</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    <Badge tone={preset.wan_proto === 'pppoe' ? 'amber' : 'emerald'}>
+                      {preset.wan_proto.toUpperCase()}
+                    </Badge>
+                    <Badge tone="neutral">
+                      {preset.internet_vid ? `VLAN ${preset.internet_vid}` : 'Untagged'}
+                    </Badge>
+                    {preset.iptv_vid && <Badge tone="sky">TV {preset.iptv_vid}</Badge>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedPreset && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
+              <div className="max-w-3xl space-y-0.5">
+                <div className="font-semibold text-white">
+                  Profiel geladen: {selectedPreset.name}
+                  {selectedPreset.requires_own_credentials && ' — Vul nog wel je eigen PPPoE-inloggegevens in'}
+                </div>
+                <div className="text-[11px] text-sky-200/90">{selectedPreset.note}</div>
+              </div>
+              <button
+                type="button"
+                disabled={!sshReady || busyKey === 'vlan-iptv'}
+                onClick={() => onSaveVlanIptv(vlanForm)}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Nu Toepassen op Router
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <label className="space-y-1">
+            <span className="text-slate-400">WAN Verbindingstype</span>
+            <select
+              disabled={!sshReady}
+              value={vlanForm.wan_proto}
+              onChange={(e) => setVlanForm({ ...vlanForm, wan_proto: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-white outline-none focus:border-sky-500"
+            >
+              <option value="dhcp">Automatic IP (DHCP)</option>
+              <option value="pppoe">PPPoE (KPN / Freedom / Budget)</option>
+              <option value="static">Static IP</option>
+            </select>
+          </label>
           <label className="space-y-1">
             <span className="text-slate-400">ISP / WAN VLAN Profiel</span>
             <select
@@ -532,7 +698,7 @@ export function NetworkSettingsView({
             <input
               type="text"
               disabled={!sshReady}
-              placeholder="bijv. 6 of 300"
+              placeholder="bijv. 6, 100 of 300"
               value={vlanForm.internet_vid}
               onChange={(e) => setVlanForm({ ...vlanForm, internet_vid: e.target.value })}
               className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
@@ -549,14 +715,53 @@ export function NetworkSettingsView({
               className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
             />
           </label>
+
+          {vlanForm.wan_proto === 'pppoe' && (
+            <>
+              <label className="space-y-1">
+                <span className="text-slate-400">PPPoE Gebruikersnaam</span>
+                <input
+                  type="text"
+                  disabled={!sshReady}
+                  placeholder="bijv. internet"
+                  value={vlanForm.pppoe_username}
+                  onChange={(e) => setVlanForm({ ...vlanForm, pppoe_username: e.target.value })}
+                  className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-white outline-none focus:border-sky-500"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">PPPoE Wachtwoord</span>
+                <input
+                  type="password"
+                  disabled={!sshReady}
+                  placeholder="leeg laten = ongewijzigd"
+                  value={vlanForm.pppoe_password}
+                  onChange={(e) => setVlanForm({ ...vlanForm, pppoe_password: e.target.value })}
+                  className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-white outline-none focus:border-sky-500"
+                />
+              </label>
+            </>
+          )}
+
           <label className="space-y-1">
             <span className="text-slate-400">IPTV VLAN ID (VID)</span>
             <input
               type="text"
               disabled={!sshReady}
-              placeholder="bijv. 4"
+              placeholder="bijv. 4 (KPN/Solcon)"
               value={vlanForm.iptv_vid}
               onChange={(e) => setVlanForm({ ...vlanForm, iptv_vid: e.target.value })}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">IPTV 802.1Q Prio (0-7)</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              placeholder="0 of 4"
+              value={vlanForm.iptv_prio}
+              onChange={(e) => setVlanForm({ ...vlanForm, iptv_prio: e.target.value })}
               className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-white outline-none focus:border-sky-500"
             />
           </label>
@@ -588,6 +793,42 @@ export function NetworkSettingsView({
               <option value="6">LAN 3 + LAN 4</option>
             </select>
           </label>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div>
+              <div className="font-medium text-white">IGMP Multicast Routing</div>
+              <div className="text-[11px] text-slate-400">Nodig voor multicast IPTV-decoders</div>
+            </div>
+            <ToggleSwitch
+              checked={vlanForm.multicast_routing}
+              disabled={!sshReady}
+              onChange={(v) => setVlanForm({ ...vlanForm, multicast_routing: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div>
+              <div className="font-medium text-white">IGMP Snooping (EMF)</div>
+              <div className="text-[11px] text-slate-400">Voorkomt multicast-flooding over Wi-Fi</div>
+            </div>
+            <ToggleSwitch
+              checked={vlanForm.igmp_snooping}
+              disabled={!sshReady}
+              onChange={(v) => setVlanForm({ ...vlanForm, igmp_snooping: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div>
+              <div className="font-medium text-white">WAN direct herstarten</div>
+              <div className="text-[11px] text-slate-400">Activeer nieuw VLAN direct (±10s)</div>
+            </div>
+            <ToggleSwitch
+              checked={vlanForm.restart_wan}
+              disabled={!sshReady}
+              onChange={(v) => setVlanForm({ ...vlanForm, restart_wan: v })}
+            />
+          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2 text-xs">
