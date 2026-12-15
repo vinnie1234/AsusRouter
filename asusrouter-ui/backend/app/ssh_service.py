@@ -1549,16 +1549,23 @@ class SshService:
         n2 = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own]
         own2 = [n for n in neighbors if n.band == "2.4GHz" and n.is_own]
         live_2g_ch, live_2g_ssid = own_map.get("2.4GHz", (None, None))
-        best_2g, best_2g_score = 1, -1
+        overlap_2g_weights = {0: 1.0, 1: 0.75, 2: 0.45, 3: 0.20, 4: 0.06}
+
+        def _rssi_weight(rssi: int) -> float:
+            clamped = max(-96, min(-25, rssi))
+            return max(1.0, ((clamped + 96) ** 1.35) * 0.12)
+
+        raw_2g_penalty: dict[int, float] = {}
         for ch in ch2_list:
             direct = [n for n in n2 if n.channel == ch]
-            overlap = [n for n in n2 if abs(n.channel - ch) <= 2]
             own_here = live_2g_ssid if live_2g_ch == ch else next((n.ssid for n in own2 if n.channel == ch), None)
-            penalty = sum(max(8, 110 + n.rssi) // (1 + abs(n.channel - ch)) for n in overlap)
-            score = max(0, 100 - penalty)
-            if ch in (1, 6, 11) and score > best_2g_score:
-                best_2g_score = score
-                best_2g = ch
+            penalty = sum(
+                _rssi_weight(n.rssi) * overlap_2g_weights[abs(n.channel - ch)]
+                for n in n2
+                if abs(n.channel - ch) <= 4
+            )
+            raw_2g_penalty[ch] = penalty
+            score = max(0, min(100, round(100 - penalty)))
             buckets.append(
                 ChannelUsageBucket(
                     band="2.4GHz",
@@ -1569,6 +1576,11 @@ class SshService:
                     score=score,
                 )
             )
+
+        best_2g = min(
+            (1, 6, 11),
+            key=lambda c: (raw_2g_penalty.get(c, 9999.0), 0 if c == live_2g_ch else 1, c),
+        )
 
         # 5 GHz standard channels (account for 80MHz bonded blocks: [36-48], [52-64], [100-112], [132-140])
         ch5_list = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 132, 136, 140]
@@ -1585,20 +1597,18 @@ class SshService:
                 return 3
             return 4
 
-        best_5g, best_5g_score = 36, -1
+        raw_5g_penalty: dict[int, float] = {}
         for ch in ch5_list:
             direct = [n for n in n5 if n.channel == ch]
             blk = _block5(ch)
             same_block = [n for n in n5 if _block5(n.channel) == blk]
             own_here = live_5g_ssid if live_5g_ch == ch else next((n.ssid for n in own5 if n.channel == ch), None)
             # Direct interference weighs full, bonded block overlap (40/80MHz neighbors) weighs 40%
-            penalty = sum(max(12, 110 + n.rssi) for n in direct) + sum(
-                max(5, (105 + n.rssi) // 2) for n in same_block if n.channel != ch
+            penalty = sum(_rssi_weight(n.rssi) for n in direct) + sum(
+                _rssi_weight(n.rssi) * 0.4 for n in same_block if n.channel != ch
             )
-            score = max(0, 100 - penalty)
-            if score > best_5g_score:
-                best_5g_score = score
-                best_5g = ch
+            raw_5g_penalty[ch] = penalty
+            score = max(0, min(100, round(100 - penalty)))
             buckets.append(
                 ChannelUsageBucket(
                     band="5GHz",
@@ -1609,6 +1619,11 @@ class SshService:
                     score=score,
                 )
             )
+
+        best_5g = min(
+            ch5_list,
+            key=lambda c: (raw_5g_penalty.get(c, 9999.0), 0 if c == live_5g_ch else 1, c),
+        )
         return buckets, best_2g, best_5g
 
     async def wake_on_lan(self, mac: str) -> None:
