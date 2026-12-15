@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react';
 import {
   Ban,
   Cable,
+  ChevronRight,
   Laptop,
-  Pencil,
-  Pin,
   Power,
   Search,
   Smartphone,
@@ -14,7 +13,7 @@ import {
 import { Badge, Card, SignalBars } from '../components/UiPrimitives';
 import type { ClientDevice } from '../types';
 
-type FilterType = 'all' | 'wired' | '5GHz' | '2.4GHz' | 'guest' | 'blocked';
+type FilterType = 'all' | 'online' | 'wired' | '5GHz' | '2.4GHz' | 'guest' | 'blocked';
 
 function DeviceIcon({ client }: { client: ClientDevice }) {
   const lower = `${client.name} ${client.vendor ?? ''}`.toLowerCase();
@@ -32,30 +31,24 @@ function DeviceIcon({ client }: { client: ClientDevice }) {
 
 export function ClientsView({
   clients,
-  sshReady,
   busyKey,
   onToggleBlock,
   onWakeOnLan,
-  onRenameClient,
-  onReserveIp,
+  onSelectClient,
 }: {
   clients: ClientDevice[];
-  sshReady: boolean;
   busyKey: string | null;
   onToggleBlock: (mac: string, blocked: boolean) => void;
   onWakeOnLan: (mac: string) => void;
-  onRenameClient: (mac: string, name: string) => void;
-  onReserveIp: (mac: string, ip: string, name: string) => void;
+  onSelectClient: (mac: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterType>('all');
-  const [editing, setEditing] = useState<ClientDevice | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editIp, setEditIp] = useState('');
+  const [filter, setFilter] = useState<FilterType>('online');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return clients.filter((c) => {
+      if (filter === 'online' && !c.online) return false;
       if (filter === 'wired' && c.connection_type !== 'wired') return false;
       if (filter === '5GHz' && c.connection_type !== '5GHz') return false;
       if (filter === '2.4GHz' && c.connection_type !== '2.4GHz') return false;
@@ -73,6 +66,7 @@ export function ClientsView({
   }, [clients, query, filter]);
 
   const filters: { id: FilterType; label: string }[] = [
+    { id: 'online', label: `Online (${clients.filter((c) => c.online).length})` },
     { id: 'all', label: `Alles (${clients.length})` },
     { id: 'wired', label: 'Bekabeld' },
     { id: '5GHz', label: '5 GHz' },
@@ -81,10 +75,25 @@ export function ClientsView({
     { id: 'blocked', label: 'Geblokkeerd' },
   ];
 
-  const openEdit = (c: ClientDevice) => {
-    setEditing(c);
-    setEditName(c.name);
-    setEditIp(c.ip !== '—' ? c.ip : '');
+  const renderConnectionBadge = (client: ClientDevice) => {
+    if (client.connection_type === 'wired') {
+      return (
+        <Badge tone="emerald">
+          <Cable className="h-3 w-3" /> Bekabeld
+        </Badge>
+      );
+    }
+    if (client.connection_type === 'offline' || !client.online) {
+      return <Badge tone="neutral">Offline</Badge>;
+    }
+    if (client.connection_type === 'unknown') {
+      return <Badge tone="sky">Online</Badge>;
+    }
+    return (
+      <Badge tone={client.connection_type === '5GHz' ? 'sky' : 'amber'}>
+        <Wifi className="h-3 w-3" /> {client.connection_type}
+      </Badge>
+    );
   };
 
   return (
@@ -126,17 +135,21 @@ export function ClientsView({
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-800/80 bg-slate-900/60 text-xs uppercase tracking-wider text-slate-400">
               <tr>
-                <th className="px-5 py-3.5">Apparaat</th>
+                <th className="px-5 py-3.5">Apparaat (klik voor live details)</th>
                 <th className="px-4 py-3.5">IP / MAC</th>
                 <th className="px-4 py-3.5">Verbinding</th>
-                <th className="px-4 py-3.5">Signaal / Link</th>
-                <th className="px-4 py-3.5 text-right">Status / Snelheid</th>
+                <th className="px-4 py-3.5">Signaal</th>
+                <th className="px-4 py-3.5 text-right">Link / Verkeer</th>
                 <th className="px-5 py-3.5 text-right">Acties</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {filtered.map((client) => (
-                <tr key={client.mac} className="transition hover:bg-slate-900/40">
+                <tr
+                  key={client.mac}
+                  onClick={() => onSelectClient(client.mac)}
+                  className="cursor-pointer transition hover:bg-slate-900/60"
+                >
                   <td className="px-5 py-3.5">
                     <div className="flex items-center gap-3">
                       <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-900">
@@ -156,35 +169,16 @@ export function ClientsView({
                   </td>
                   <td className="px-4 py-3.5 tabular-nums">
                     <div className="text-slate-200">{client.ip}</div>
-                    <div className="text-xs text-slate-500">{client.mac}</div>
+                    <div className="text-xs text-slate-500">
+                      {client.mac} · {client.ip_method}
+                    </div>
                   </td>
+                  <td className="px-4 py-3.5">{renderConnectionBadge(client)}</td>
                   <td className="px-4 py-3.5">
                     {client.connection_type === 'wired' ? (
-                      <Badge tone="emerald">
-                        <Cable className="h-3 w-3" /> Bekabeld
-                      </Badge>
-                    ) : client.connection_type === 'unknown' ? (
-                      <Badge tone="neutral">{client.online ? 'Online' : 'Offline'}</Badge>
+                      <span className="text-xs text-slate-400">Ethernet</span>
                     ) : (
-                      <Badge tone={client.connection_type === '5GHz' ? 'sky' : 'amber'}>
-                        <Wifi className="h-3 w-3" /> {client.connection_type}
-                      </Badge>
-                    )}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    {client.connection_type === 'wired' ? (
-                      <span className="tabular-nums text-xs text-slate-400">
-                        {client.tx_rate_mbps ? `${client.tx_rate_mbps} Mbps Full` : 'Ethernet'}
-                      </span>
-                    ) : (
-                      <div className="space-y-0.5">
-                        <SignalBars rssi={client.rssi} />
-                        {client.tx_rate_mbps && (
-                          <div className="tabular-nums text-[11px] text-slate-500">
-                            Link: {client.tx_rate_mbps} / {client.rx_rate_mbps ?? client.tx_rate_mbps} Mbps
-                          </div>
-                        )}
-                      </div>
+                      <SignalBars rssi={client.rssi} />
                     )}
                   </td>
                   <td className="px-4 py-3.5 text-right tabular-nums text-xs">
@@ -193,22 +187,21 @@ export function ClientsView({
                         <div className="text-sky-300">↓ {client.rx_mbps.toFixed(1)} Mbps</div>
                         <div className="text-slate-500">↑ {client.tx_mbps.toFixed(1)} Mbps</div>
                       </>
+                    ) : client.tx_rate_mbps ? (
+                      <div className="font-medium text-slate-300">
+                        {client.tx_rate_mbps} / {client.rx_rate_mbps ?? client.tx_rate_mbps} Mbps
+                      </div>
+                    ) : client.connection_type === 'wired' && client.online ? (
+                      <span className="text-emerald-400">1 Gbps</span>
                     ) : (
-                      <Badge tone={client.online ? 'emerald' : 'neutral'}>
-                        {client.online ? 'Online' : 'Offline'}
-                      </Badge>
+                      <span className="text-slate-500">{client.online ? 'Actief' : '—'}</span>
                     )}
                   </td>
-                  <td className="px-5 py-3.5 text-right">
+                  <td
+                    className="px-5 py-3.5 text-right"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(client)}
-                        title="Naam & Vast IP instellen"
-                        className="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-800/70 p-1.5 text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
                       <button
                         type="button"
                         disabled={busyKey === `wol-${client.mac}`}
@@ -231,6 +224,14 @@ export function ClientsView({
                         <Ban className="h-3.5 w-3.5" />
                         {client.blocked ? 'Deblokkeer' : 'Pauzeer'}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectClient(client.mac)}
+                        className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:text-white"
+                        title="Bekijk live details"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -244,7 +245,10 @@ export function ClientsView({
       <div className="grid grid-cols-1 gap-3 lg:hidden">
         {filtered.map((client) => (
           <Card key={client.mac} className="p-4">
-            <div className="flex items-start justify-between gap-2">
+            <div
+              onClick={() => onSelectClient(client.mac)}
+              className="flex cursor-pointer items-start justify-between gap-2"
+            >
               <div className="flex items-center gap-3">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-900">
                   <DeviceIcon client={client} />
@@ -256,19 +260,17 @@ export function ClientsView({
                   </div>
                 </div>
               </div>
-              <Badge tone={client.connection_type === 'wired' ? 'emerald' : 'sky'}>
-                {client.connection_type}
-              </Badge>
+              {renderConnectionBadge(client)}
             </div>
             <div className="mt-3 flex items-center justify-between border-t border-slate-800/70 pt-3">
               <SignalBars rssi={client.rssi} />
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => openEdit(client)}
-                  className="cursor-pointer rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300"
+                  onClick={() => onSelectClient(client.mac)}
+                  className="cursor-pointer rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-300"
                 >
-                  Bewerk
+                  Details
                 </button>
                 <button
                   type="button"
@@ -289,84 +291,6 @@ export function ClientsView({
           </Card>
         ))}
       </div>
-
-      {/* Client Settings Modal */}
-      {editing && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-          onClick={() => setEditing(null)}
-        >
-          <Card className="w-full max-w-md p-6">
-            <div onClick={(e) => e.stopPropagation()} className="space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-white">Apparaat instellen</h3>
-                <p className="tabular-nums text-xs text-slate-400">{editing.mac}</p>
-              </div>
-
-              {!sshReady && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-                  Zet LAN-only SSH aan in App-configuratie om naam & vast DHCP IP op te slaan.
-                </div>
-              )}
-
-              <div>
-                <label className="text-xs text-slate-400">Apparaatnaam</label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    type="text"
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={!sshReady}
-                    onClick={() => {
-                      onRenameClient(editing.mac, editName);
-                      setEditing(null);
-                    }}
-                    className="cursor-pointer rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
-                  >
-                    Hernoem
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs text-slate-400">Vast DHCP IP reserveren</label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    type="text"
-                    value={editIp}
-                    onChange={(e) => setEditIp(e.target.value)}
-                    placeholder="192.168.50.x"
-                    className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-sm text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={!sshReady || !editIp}
-                    onClick={() => {
-                      onReserveIp(editing.mac, editIp, editName);
-                      setEditing(null);
-                    }}
-                    className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
-                  >
-                    <Pin className="h-3.5 w-3.5" /> Vast IP
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="w-full cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2 text-xs font-medium text-slate-200"
-              >
-                Sluiten
-              </button>
-            </div>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }

@@ -16,7 +16,7 @@ class AppConfig(BaseModel):
     router_model: str = Field(default="RT-AX88U")
     use_ssl: bool = Field(default=True)
     router_port: int = Field(default=8443)
-    poll_interval_seconds: int = Field(default=5, ge=2, le=60)
+    poll_interval_seconds: int = Field(default=2, ge=1, le=60)
     demo_mode: bool = Field(default=False)
 
     ssh_enabled: bool = Field(default=False)

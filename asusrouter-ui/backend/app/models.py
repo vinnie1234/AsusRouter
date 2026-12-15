@@ -53,7 +53,9 @@ class ClientDevice(BaseModel):
     mac: str
     name: str
     ip: str = "—"
-    connection_type: Literal["wired", "2.4GHz", "5GHz", "6GHz", "unknown"] = "unknown"
+    ip_method: str = "DHCP"
+    connection_type: Literal["wired", "2.4GHz", "5GHz", "6GHz", "offline", "unknown"] = "unknown"
+    raw_connection_type: str | None = None
     node_mac: str | None = None
     rssi: int | None = None
     tx_rate_mbps: float | None = None
@@ -61,9 +63,33 @@ class ClientDevice(BaseModel):
     rx_mbps: float = 0.0
     tx_mbps: float = 0.0
     online: bool = True
+    online_since: str | None = None
     blocked: bool = False
+    internet_mode: str = "allow"
     vendor: str | None = None
     guest: bool = False
+
+
+class ClientConnectionEntry(BaseModel):
+    protocol: str
+    dst_ip: str
+    dst_port: str
+    state: str = ""
+
+
+class ClientLiveDetail(BaseModel):
+    mac: str
+    ip: str
+    dhcp_expires: str | None = None
+    wifi_interface: str | None = None
+    wifi_standard: str | None = None
+    noise_dbm: int | None = None
+    idle_seconds: int | None = None
+    rx_total_mb: float | None = None
+    tx_total_mb: float | None = None
+    active_connections: list[ClientConnectionEntry] = Field(default_factory=list)
+    ssh_used: bool = False
+    note: str | None = None
 
 
 class WlanNetwork(BaseModel):

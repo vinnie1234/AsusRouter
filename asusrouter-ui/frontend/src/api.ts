@@ -1,4 +1,4 @@
-import type { ActionResponse, FirmwareStatus, RouterSnapshot } from './types';
+import type { ActionResponse, ClientLiveDetail, FirmwareStatus, RouterSnapshot } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`./api/${path}`, {
@@ -16,6 +16,81 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   getSnapshot: (refresh = false) =>
     request<RouterSnapshot>(`snapshot?refresh=${refresh ? 'true' : 'false'}`),
+
+  getClientLive: (mac: string) =>
+    request<ClientLiveDetail>(`clients/${encodeURIComponent(mac)}/live`),
+
+  subscribeLive: (
+    onSnapshot: (snap: RouterSnapshot) => void,
+    onStreamState: (state: 'ws' | 'sse' | 'reconnecting') => void
+  ): (() => void) => {
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const startSse = () => {
+      if (closed) return;
+      es = new EventSource('./api/stream');
+      es.onopen = () => onStreamState('sse');
+      es.onmessage = (ev) => {
+        try {
+          onSnapshot(JSON.parse(ev.data) as RouterSnapshot);
+          onStreamState('sse');
+        } catch {
+          // ignore malformed keepalive
+        }
+      };
+      es.onerror = () => {
+        onStreamState('reconnecting');
+      };
+    };
+
+    const connectWs = () => {
+      if (closed) return;
+      try {
+        const httpUrl = new URL('./api/ws', window.location.href);
+        httpUrl.protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(httpUrl.toString());
+        let gotMessage = false;
+
+        ws.onopen = () => onStreamState('ws');
+        ws.onmessage = (ev) => {
+          gotMessage = true;
+          try {
+            onSnapshot(JSON.parse(ev.data) as RouterSnapshot);
+            onStreamState('ws');
+          } catch {
+            // ignore parse error
+          }
+        };
+        ws.onclose = () => {
+          if (closed) return;
+          if (!gotMessage) {
+            // Ingress or proxy blocked WS upgrade -> switch seamlessly to SSE
+            startSse();
+          } else {
+            onStreamState('reconnecting');
+            retryTimer = setTimeout(connectWs, 1500);
+          }
+        };
+        ws.onerror = () => {
+          ws?.close();
+        };
+      } catch {
+        startSse();
+      }
+    };
+
+    connectWs();
+
+    return () => {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      ws?.close();
+      es?.close();
+    };
+  },
 
   getDiagnostics: () => request<Record<string, unknown>>('diagnostics'),
   getFirmware: () => request<FirmwareStatus>('firmware'),

@@ -30,6 +30,7 @@ export function DashboardView({
   onToggleWlan,
   onToggleVpn,
   onNavigate,
+  onSelectClient,
 }: {
   snapshot: RouterSnapshot;
   firmware: FirmwareStatus | null;
@@ -38,6 +39,7 @@ export function DashboardView({
   onToggleWlan: (id: string, enabled: boolean) => void;
   onToggleVpn: (id: string, enabled: boolean) => void;
   onNavigate: (tab: string) => void;
+  onSelectClient: (mac: string) => void;
 }) {
   const { system, wan, clients, telemetry, wlans, vpns, mesh_nodes } = snapshot;
 
@@ -199,7 +201,10 @@ export function DashboardView({
                 WAN Bandbreedte (Live)
               </h3>
             </div>
-            <span className="text-xs text-slate-500">Polling elke {snapshot.connection.poll_interval_seconds}s</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              Live stream
+            </span>
           </div>
           <AreaChart
             labels={labels}
@@ -337,7 +342,8 @@ export function DashboardView({
               .map((client) => (
                 <div
                   key={client.mac}
-                  className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                  onClick={() => onSelectClient(client.mac)}
+                  className="flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-2.5 text-sm transition hover:bg-slate-900/60"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-slate-200">{client.name}</div>

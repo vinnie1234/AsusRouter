@@ -47,7 +47,9 @@ export interface ClientDevice {
   mac: string;
   name: string;
   ip: string;
-  connection_type: 'wired' | '2.4GHz' | '5GHz' | '6GHz' | 'unknown';
+  ip_method: string;
+  connection_type: 'wired' | '2.4GHz' | '5GHz' | '6GHz' | 'offline' | 'unknown';
+  raw_connection_type: string | null;
   node_mac: string | null;
   rssi: number | null;
   tx_rate_mbps: number | null;
@@ -55,9 +57,33 @@ export interface ClientDevice {
   rx_mbps: number;
   tx_mbps: number;
   online: boolean;
+  online_since: string | null;
   blocked: boolean;
+  internet_mode: string;
   vendor: string | null;
   guest: boolean;
+}
+
+export interface ClientConnectionEntry {
+  protocol: string;
+  dst_ip: string;
+  dst_port: string;
+  state: string;
+}
+
+export interface ClientLiveDetail {
+  mac: string;
+  ip: string;
+  dhcp_expires: string | null;
+  wifi_interface: string | null;
+  wifi_standard: string | null;
+  noise_dbm: number | null;
+  idle_seconds: number | null;
+  rx_total_mb: number | null;
+  tx_total_mb: number | null;
+  active_connections: ClientConnectionEntry[];
+  ssh_used: boolean;
+  note: string | null;
 }
 
 export interface WlanNetwork {

@@ -15,7 +15,9 @@ from .demo_data import DemoRouterSimulator
 from .firmware_service import FirmwareService
 from .models import (
     ActionResponse,
+    ClientConnectionEntry,
     ClientDevice,
+    ClientLiveDetail,
     ConnectionInfo,
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
@@ -129,6 +131,7 @@ class RouterService:
         self._history: list[TelemetryPoint] = []
         self._latest_snapshot: Optional[RouterSnapshot] = None
         self._last_error: Optional[str] = None
+        self._subscribers: set[asyncio.Queue[RouterSnapshot]] = set()
 
     @property
     def is_demo_mode(self) -> bool:
@@ -156,9 +159,34 @@ class RouterService:
                 pass
         await self._disconnect_router()
 
+    def subscribe(self) -> asyncio.Queue[RouterSnapshot]:
+        q: asyncio.Queue[RouterSnapshot] = asyncio.Queue(maxsize=4)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[RouterSnapshot]) -> None:
+        self._subscribers.discard(q)
+
+    def _broadcast(self, snap: RouterSnapshot) -> None:
+        for q in list(self._subscribers):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(snap)
+            except asyncio.QueueFull:
+                pass
+
     async def _poll_loop(self) -> None:
         while True:
-            await asyncio.sleep(self.config.poll_interval_seconds)
+            interval = (
+                min(self.config.poll_interval_seconds, 2)
+                if self._subscribers
+                else max(self.config.poll_interval_seconds, 5)
+            )
+            await asyncio.sleep(interval)
             try:
                 await self.refresh_once()
             except Exception as exc:
@@ -232,6 +260,7 @@ class RouterService:
                     ssh_enabled=self.config.ssh_enabled,
                 )
                 self._latest_snapshot = snap
+                self._broadcast(snap)
                 return snap
 
             try:
@@ -239,12 +268,15 @@ class RouterService:
                 snap = await self._collect_live_snapshot(router)
                 self._last_error = None
                 self._latest_snapshot = snap
+                self._broadcast(snap)
                 return snap
             except Exception as exc:
                 self._last_error = str(exc)
                 logger.warning("Failed to connect/poll ASUS router: %s", exc)
                 await self._disconnect_router()
-                return self._build_error_snapshot(str(exc))
+                err_snap = self._build_error_snapshot(str(exc))
+                self._broadcast(err_snap)
+                return err_snap
 
     async def _collect_live_snapshot(self, router: Any) -> RouterSnapshot:
         now = datetime.now(timezone.utc)
@@ -492,9 +524,13 @@ class RouterService:
                 "interface",
                 default=_get(raw, "connection_type", "type", default=""),
             )
-            type_hint = f"{raw_type} {type(conn_info).__name__ if conn_info else ''}".lower()
+            raw_type_val = getattr(raw_type, "value", raw_type)
+            raw_type_name = getattr(raw_type, "name", "")
+            type_hint = f"{raw_type_val} {raw_type_name} {type(conn_info).__name__ if conn_info else ''}".lower()
 
-            if "wired" in type_hint or "lan" in type_hint or "eth" in type_hint:
+            if "disconnect" in type_hint or "offline" in type_hint:
+                ctype = "offline"
+            elif "wired" in type_hint or "lan" in type_hint or "eth" in type_hint:
                 ctype = "wired"
             elif "6g" in type_hint or "6ghz" in type_hint or "wlan_6g" in type_hint:
                 ctype = "6GHz"
@@ -506,13 +542,12 @@ class RouterService:
                 ctype = "unknown"
 
             rssi = _to_int(_get(conn_info, "rssi", default=_get(raw, "rssi")))
-            if ctype == "unknown" and rssi is not None:
+            if ctype in ("unknown", "offline") and rssi is not None:
                 ctype = "5GHz" if rssi > -62 else "2.4GHz"
 
             tx_rate = _to_float(_get(conn_info, "tx_rate", default=_get(raw, "tx_rate")), None)
             rx_rate = _to_float(_get(conn_info, "rx_rate", default=_get(raw, "rx_rate")), None)
 
-            # Optional per-client live throughput if reported
             c_rx_raw = _to_float(_get(conn_info, "rx_speed", default=_get(raw, "rx_speed")), 0.0) or 0.0
             c_tx_raw = _to_float(_get(conn_info, "tx_speed", default=_get(raw, "tx_speed")), 0.0) or 0.0
             c_rx_mbps = round((c_rx_raw * 8) / 1_000_000, 2) if c_rx_raw > 100 else round(c_rx_raw, 2)
@@ -520,19 +555,37 @@ class RouterService:
 
             state_raw = _get(raw, "state", "online")
             online_raw = _get(conn_info, "online", default=state_raw)
-            if online_raw is None:
+            if ctype == "offline":
+                online = False
+            elif online_raw is None:
                 online = True
             elif isinstance(online_raw, bool):
                 online = online_raw
             else:
-                online = "connect" in str(online_raw).lower() or "online" in str(online_raw).lower() or str(online_raw) == "1"
+                online = "disconnect" not in str(online_raw).lower() and (
+                    "connect" in str(online_raw).lower() or "online" in str(online_raw).lower() or str(online_raw) == "1"
+                )
+
+            ip_method_raw = _get(conn_info, "ip_method", default="DHCP")
+            ip_method = str(getattr(ip_method_raw, "value", ip_method_raw)).upper()
+
+            online_since_raw = _get(conn_info, "online_since")
+            online_since = online_since_raw.isoformat() if isinstance(online_since_raw, datetime) else (
+                str(online_since_raw) if online_since_raw else None
+            )
+
+            mode_raw = _get(conn_info, "internet_mode", default=_get(raw, "internet_mode", default="allow"))
+            internet_mode = str(getattr(mode_raw, "value", mode_raw))
+            inet_state = _get(conn_info, "internet_state", default=_get(raw, "internet_state", default=True))
 
             items.append(
                 ClientDevice(
                     mac=str(mac).upper(),
                     name=str(_get(desc, "name", default=_get(raw, "name", "nickName", default=mac))),
                     ip=str(_get(conn_info, "ip_address", default=_get(raw, "ip", "ip_address", default="—"))),
+                    ip_method=ip_method,
                     connection_type=ctype,  # type: ignore[arg-type]
+                    raw_connection_type=str(raw_type_val) if raw_type_val else None,
                     node_mac=_get(conn_info, "node", default=_get(raw, "node")),
                     rssi=rssi,
                     tx_rate_mbps=tx_rate,
@@ -540,7 +593,9 @@ class RouterService:
                     rx_mbps=c_rx_mbps,
                     tx_mbps=c_tx_mbps,
                     online=online,
-                    blocked=bool(_get(raw, "internet_state", default=True) is False),
+                    online_since=online_since,
+                    blocked=(inet_state is False or "block" in internet_mode.lower()),
+                    internet_mode=internet_mode,
                     vendor=_get(desc, "vendor", default=_get(raw, "vendor")),
                     guest=bool(_get(conn_info, "guest", default=False)),
                 )
@@ -713,6 +768,38 @@ class RouterService:
         if not self.config.ssh_enabled:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om Merlin syslog te bekijken.")
         return await self.ssh.get_syslog(lines=lines)
+
+    async def get_client_live_details(self, mac: str) -> ClientLiveDetail:
+        snap = await self.get_snapshot()
+        target = next((c for c in snap.clients if c.mac.upper() == mac.upper()), None)
+        ip = target.ip if target else "—"
+
+        if self.is_demo_mode:
+            return ClientLiveDetail(
+                mac=mac.upper(),
+                ip=ip,
+                wifi_interface="eth7 (5 GHz)" if target and target.connection_type == "5GHz" else None,
+                wifi_standard="Wi-Fi 6 (802.11ax)" if target and target.connection_type != "wired" else None,
+                noise_dbm=-92 if target and target.connection_type != "wired" else None,
+                idle_seconds=2,
+                rx_total_mb=1428.5,
+                tx_total_mb=246.1,
+                active_connections=[
+                    ClientConnectionEntry(protocol="TCP", dst_ip="1.1.1.1", dst_port="443", state="ESTABLISHED"),
+                    ClientConnectionEntry(protocol="UDP", dst_ip="172.64.155.12", dst_port="443", state="ASSURED"),
+                ],
+                ssh_used=True,
+            )
+
+        if not self.config.ssh_enabled:
+            return ClientLiveDetail(
+                mac=mac.upper(),
+                ip=ip,
+                ssh_used=False,
+                note="Schakel LAN-only SSH in voor extra Wi-Fi radio-stats, TX/RX bytes, DHCP-lease en actieve sessies.",
+            )
+
+        return await self.ssh.get_client_live_details(mac, ip)
 
     async def get_diagnostics(self) -> dict:
         if self.is_demo_mode:

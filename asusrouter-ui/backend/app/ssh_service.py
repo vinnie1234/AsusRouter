@@ -12,6 +12,8 @@ import asyncssh
 
 from .config import AppConfig
 from .models import (
+    ClientConnectionEntry,
+    ClientLiveDetail,
     DhcpDnsSettings,
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
@@ -453,6 +455,112 @@ class SshService:
         safe_lines = max(10, min(500, int(lines)))
         output = await self._run_command(f"tail -n {safe_lines} /tmp/syslog.log 2>/dev/null || true")
         return [line for line in output.splitlines() if line.strip()]
+
+    async def get_client_live_details(self, mac: str, ip: str) -> ClientLiveDetail:
+        if not MAC_REGEX.match(mac):
+            raise ValueError("Ongeldig MAC-adres")
+        mac_up = mac.upper()
+        ip_clean = _validate_ip(ip, allow_empty=True) if ip and ip != "—" else ""
+
+        cmd_parts = [
+            f"echo '===WL6==='; wl -i eth6 sta_info {mac_up} 2>/dev/null || true",
+            f"echo '===WL7==='; wl -i eth7 sta_info {mac_up} 2>/dev/null || true",
+            f"echo '===LEASE==='; grep -i {shlex.quote(mac_up)} /var/lib/misc/dnsmasq.leases 2>/dev/null | head -n 1 || true",
+        ]
+        if ip_clean:
+            cmd_parts.append(
+                f"echo '===CONNTRACK==='; grep -F {shlex.quote('src=' + ip_clean + ' ')} /proc/net/nf_conntrack 2>/dev/null | head -n 25 || true"
+            )
+        output = await self._run_command("; ".join(cmd_parts), timeout=6)
+        return self._parse_client_live(mac_up, ip_clean or "—", output)
+
+    def _parse_client_live(self, mac: str, ip: str, raw: str) -> ClientLiveDetail:
+        sections: dict[str, list[str]] = {}
+        current = None
+        for line in raw.splitlines():
+            if line.startswith("===") and line.endswith("==="):
+                current = line.strip("=")
+                sections[current] = []
+            elif current:
+                sections[current].append(line.strip())
+
+        wl_iface: str | None = None
+        wl_lines: list[str] = []
+        if any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in sections.get("WL7", [])):
+            wl_iface = "eth7 (5 GHz)"
+            wl_lines = sections["WL7"]
+        elif any("rx data" in l.lower() or "tx data" in l.lower() or "rateset" in l.lower() for l in sections.get("WL6", [])):
+            wl_iface = "eth6 (2.4 GHz)"
+            wl_lines = sections["WL6"]
+
+        wl_text = "\n".join(wl_lines)
+        wifi_std: str | None = None
+        if "HE" in wl_text:
+            wifi_std = "Wi-Fi 6 (802.11ax)"
+        elif "VHT" in wl_text:
+            wifi_std = "Wi-Fi 5 (802.11ac)"
+        elif "HT" in wl_text:
+            wifi_std = "Wi-Fi 4 (802.11n)"
+
+        idle_sec: int | None = None
+        m_idle = re.search(r"idle\s+(\d+)\s+seconds", wl_text, re.IGNORECASE)
+        if m_idle:
+            idle_sec = int(m_idle.group(1))
+
+        rx_mb: float | None = None
+        tx_mb: float | None = None
+        m_rx = re.search(r"rx data bytes:\s*(\d+)", wl_text, re.IGNORECASE)
+        m_tx = re.search(r"tx data bytes:\s*(\d+)", wl_text, re.IGNORECASE)
+        if m_rx:
+            rx_mb = round(int(m_rx.group(1)) / (1024 * 1024), 2)
+        if m_tx:
+            tx_mb = round(int(m_tx.group(1)) / (1024 * 1024), 2)
+
+        noise_dbm: int | None = None
+        m_noise = re.search(r"noise\s+(-?\d+)", wl_text, re.IGNORECASE)
+        if m_noise:
+            noise_dbm = int(m_noise.group(1))
+
+        dhcp_exp: str | None = None
+        lease_line = next((l for l in sections.get("LEASE", []) if l), "")
+        if lease_line:
+            cols = lease_line.split()
+            if cols and cols[0].isdigit():
+                from datetime import datetime, timezone
+
+                ts = int(cols[0])
+                if ts > 0:
+                    dhcp_exp = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+        conns: list[ClientConnectionEntry] = []
+        for line in sections.get("CONNTRACK", []):
+            proto_m = re.search(r"\b(tcp|udp|icmp)\b", line, re.IGNORECASE)
+            dst_m = re.search(r"\bdst=([0-9.]+)", line)
+            dport_m = re.search(r"\bdport=(\d+)", line)
+            state_m = re.search(r"\b(ESTABLISHED|SYN_SENT|TIME_WAIT|CLOSE_WAIT|ASSURED)\b", line)
+            if dst_m:
+                conns.append(
+                    ClientConnectionEntry(
+                        protocol=(proto_m.group(1).upper() if proto_m else "IP"),
+                        dst_ip=dst_m.group(1),
+                        dst_port=(dport_m.group(1) if dport_m else "—"),
+                        state=(state_m.group(1) if state_m else ""),
+                    )
+                )
+
+        return ClientLiveDetail(
+            mac=mac,
+            ip=ip,
+            dhcp_expires=dhcp_exp,
+            wifi_interface=wl_iface,
+            wifi_standard=wifi_std,
+            noise_dbm=noise_dbm,
+            idle_seconds=idle_sec,
+            rx_total_mb=rx_mb,
+            tx_total_mb=tx_mb,
+            active_connections=conns,
+            ssh_used=True,
+        )
 
     async def wake_on_lan(self, mac: str) -> None:
         if not MAC_REGEX.match(mac):

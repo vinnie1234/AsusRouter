@@ -12,6 +12,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { api } from './api';
+import { ClientDetailDrawer } from './components/ClientDetailDrawer';
 import { Badge } from './components/UiPrimitives';
 import type { FirmwareStatus, RouterSnapshot } from './types';
 import { ClientsView } from './views/ClientsView';
@@ -38,6 +39,8 @@ export default function App() {
   const [tab, setTab] = useState<TabId>('dashboard');
   const [snapshot, setSnapshot] = useState<RouterSnapshot | null>(null);
   const [firmware, setFirmware] = useState<FirmwareStatus | null>(null);
+  const [streamState, setStreamState] = useState<'ws' | 'sse' | 'reconnecting'>('reconnecting');
+  const [selectedClientMac, setSelectedClientMac] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
@@ -62,13 +65,15 @@ export default function App() {
   useEffect(() => {
     fetchSnapshot(false);
     api.getFirmware().then(setFirmware).catch(() => {});
+    const unsubscribe = api.subscribeLive(
+      (liveSnap) => {
+        setSnapshot(liveSnap);
+        setLoadError(null);
+      },
+      (state) => setStreamState(state)
+    );
+    return unsubscribe;
   }, [fetchSnapshot]);
-
-  useEffect(() => {
-    const ms = Math.max(2000, (snapshot?.connection.poll_interval_seconds ?? 5) * 1000);
-    const id = setInterval(() => fetchSnapshot(false), ms);
-    return () => clearInterval(id);
-  }, [fetchSnapshot, snapshot?.connection.poll_interval_seconds]);
 
   const runAction = async (key: string, fn: () => Promise<{ message: string }>) => {
     setBusyKey(key);
@@ -109,7 +114,7 @@ export default function App() {
         </div>
         <h1 className="mt-4 text-lg font-semibold text-white">ASUS Router Studio</h1>
         <p className="mt-1 text-xs text-slate-400">
-          {loadError ? `Fout: ${loadError}` : 'Verbinden met RT-AX88U controller...'}
+          {loadError ? `Fout: ${loadError}` : 'Live stream verbinden met RT-AX88U...'}
         </p>
         {loadError && (
           <button
@@ -125,6 +130,9 @@ export default function App() {
   }
 
   const sshReady = snapshot.settings.loaded_via_ssh || snapshot.connection.mode === 'demo';
+  const selectedClient = selectedClientMac
+    ? snapshot.clients.find((c) => c.mac.toUpperCase() === selectedClientMac.toUpperCase()) ?? null
+    : null;
 
   return (
     <div className="min-h-screen bg-[#090C12] pb-20 text-slate-100 md:pb-0">
@@ -182,9 +190,22 @@ export default function App() {
           <div className="space-y-3 border-t border-slate-800/80 pt-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-slate-400">Status</span>
-                <Badge tone={snapshot.connection.mode === 'live' ? 'emerald' : 'amber'}>
-                  {snapshot.connection.mode === 'live' ? 'LIVE' : 'DEMO'}
+                <span className="text-slate-400">Stream</span>
+                <Badge tone={streamState === 'reconnecting' ? 'amber' : 'emerald'}>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      streamState === 'reconnecting'
+                        ? 'bg-amber-400'
+                        : 'animate-pulse bg-emerald-400'
+                    }`}
+                  />
+                  {snapshot.connection.mode === 'demo'
+                    ? 'DEMO LIVE'
+                    : streamState === 'ws'
+                      ? 'LIVE WS'
+                      : streamState === 'sse'
+                        ? 'LIVE STREAM'
+                        : 'VERBINDEN'}
                 </Badge>
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
@@ -222,16 +243,21 @@ export default function App() {
                 <h1 className="text-base font-semibold text-white">
                   {NAV_ITEMS.find((n) => n.id === tab)?.label}
                 </h1>
-                <p className="hidden text-[11px] text-slate-500 sm:block">
-                  Laatst bijgewerkt:{' '}
-                  {new Date(snapshot.connection.last_updated).toLocaleTimeString('nl-NL')}
+                <p className="hidden items-center gap-1.5 text-[11px] text-slate-500 sm:flex">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                  Live · {new Date(snapshot.connection.last_updated).toLocaleTimeString('nl-NL')}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
-              {snapshot.connection.mode === 'demo' && (
+              {snapshot.connection.mode === 'demo' ? (
                 <Badge tone="amber">Demo-modus</Badge>
+              ) : (
+                <Badge tone={streamState === 'reconnecting' ? 'amber' : 'emerald'}>
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                  LIVE
+                </Badge>
               )}
               <button
                 type="button"
@@ -239,7 +265,7 @@ export default function App() {
                 className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/40"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Vernieuwen</span>
+                <span className="hidden sm:inline">Sync</span>
               </button>
             </div>
           </header>
@@ -294,13 +320,13 @@ export default function App() {
                   runAction(`vpn-${id}`, () => api.setVpn(id, enabled))
                 }
                 onNavigate={(next) => setTab(next as TabId)}
+                onSelectClient={(mac) => setSelectedClientMac(mac)}
               />
             )}
             {tab === 'topology' && <TopologyView snapshot={snapshot} />}
             {tab === 'clients' && (
               <ClientsView
                 clients={snapshot.clients}
-                sshReady={sshReady}
                 busyKey={busyKey}
                 onToggleBlock={(mac, blocked) =>
                   runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
@@ -308,12 +334,7 @@ export default function App() {
                 onWakeOnLan={(mac) =>
                   runAction(`wol-${mac}`, () => api.wakeOnLan(mac))
                 }
-                onRenameClient={(mac, name) =>
-                  runAction(`rename-${mac}`, () => api.renameClient(mac, name))
-                }
-                onReserveIp={(mac, ip, name) =>
-                  runAction(`lease-${mac}`, () => api.addStaticLease(mac, ip, name))
-                }
+                onSelectClient={(mac) => setSelectedClientMac(mac)}
               />
             )}
             {tab === 'wifi' && (
@@ -380,6 +401,26 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {/* Live Client Detail Drawer */}
+      {selectedClient && (
+        <ClientDetailDrawer
+          client={selectedClient}
+          sshReady={sshReady}
+          busyKey={busyKey}
+          onClose={() => setSelectedClientMac(null)}
+          onToggleBlock={(mac, blocked) =>
+            runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
+          }
+          onWakeOnLan={(mac) => runAction(`wol-${mac}`, () => api.wakeOnLan(mac))}
+          onRenameClient={(mac, name) =>
+            runAction(`rename-${mac}`, () => api.renameClient(mac, name))
+          }
+          onReserveIp={(mac, ip, name) =>
+            runAction(`lease-${mac}`, () => api.addStaticLease(mac, ip, name))
+          }
+        />
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="fixed right-0 bottom-0 left-0 z-30 flex items-center justify-around border-t border-slate-800 bg-[#0C1018]/95 px-1 py-2 backdrop-blur-md md:hidden">

@@ -1,5 +1,5 @@
 name: "ASUS Router Studio"
-version: "1.1.0"
+version: "1.2.0"
 slug: "asusrouter_ui"
 description: "Moderne Ubiquiti-stijl interface, telemetry en beheer voor ASUSWRT & Asuswrt-Merlin (RT-AX88U)"
 url: "https://github.com/vinnie1234/AsusRouter"
@@ -20,7 +20,7 @@ options:
   router_model: "RT-AX88U"
   use_ssl: true
   router_port: 8443
-  poll_interval_seconds: 5
+  poll_interval_seconds: 2
   demo_mode: false
   ssh_enabled: false
   ssh_port: 22
@@ -34,7 +34,7 @@ schema:
   router_model: "list(RT-AX88U|RT-AX88U_PRO|AUTO)"
   use_ssl: bool
   router_port: "int(0,65535)"
-  poll_interval_seconds: "int(2,60)"
+  poll_interval_seconds: "int(1,60)"
   demo_mode: bool
   ssh_enabled: bool
   ssh_port: "int(1,65535)"

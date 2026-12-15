@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import load_config
 from .models import (
     ActionResponse,
     ClientBlockRequest,
+    ClientLiveDetail,
     ClientRenameRequest,
     DhcpDnsUpdateRequest,
     FirmwareStatus,
@@ -65,6 +67,56 @@ async def get_snapshot(refresh: bool = Query(default=False)) -> RouterSnapshot:
     if refresh:
         return await router_service.refresh_once()
     return await router_service.get_snapshot()
+
+
+@app.websocket("/api/ws")
+async def websocket_stream(websocket: WebSocket) -> None:
+    await websocket.accept()
+    queue = router_service.subscribe()
+    try:
+        initial = await router_service.get_snapshot()
+        await websocket.send_text(initial.model_dump_json())
+        while True:
+            snap = await queue.get()
+            await websocket.send_text(snap.model_dump_json())
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        router_service.unsubscribe(queue)
+
+
+@app.get("/api/stream")
+async def sse_stream() -> StreamingResponse:
+    queue = router_service.subscribe()
+
+    async def event_generator():
+        try:
+            initial = await router_service.get_snapshot()
+            yield f"data: {initial.model_dump_json()}\n\n"
+            while True:
+                try:
+                    snap = await asyncio.wait_for(queue.get(), timeout=15)
+                    yield f"data: {snap.model_dump_json()}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            router_service.unsubscribe(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/clients/{mac}/live", response_model=ClientLiveDetail)
+async def get_client_live(mac: str) -> ClientLiveDetail:
+    try:
+        return await router_service.get_client_live_details(mac)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/diagnostics")
