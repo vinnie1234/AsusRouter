@@ -25,18 +25,23 @@ logger = logging.getLogger(__name__)
 
 from .config import AppConfig
 from .models import (
+    AddonsUsbInfo,
+    AiProtectionInfo,
     ClientConnectionEntry,
     ClientLiveDetail,
     DhcpDnsSettings,
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
+    KernelStats,
     PortForwardAddRequest,
     PortForwardRule,
+    RadioStatus,
     RouterSettingsBundle,
     SecuritySettings,
     SecurityUpdateRequest,
     SshStatus,
     StorageVolume,
+    SwitchPortInfo,
     SystemConfigSettings,
     SystemConfigUpdateRequest,
     VpnDirectorRule,
@@ -226,12 +231,27 @@ class SshService:
             "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null; "
             "wl -i eth6 phy_tempsense 2>/dev/null; "
             "wl -i eth7 phy_tempsense 2>/dev/null; "
+            "echo '===KERNEL==='; "
+            "cat /proc/loadavg 2>/dev/null; "
+            "cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo ''; "
+            "cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo ''; "
+            "fc status 2>/dev/null | head -n 3 || true; "
+            "echo '===WL6==='; wl -i eth6 status 2>/dev/null || true; "
+            "echo '===WL7==='; wl -i eth7 status 2>/dev/null || true; "
+            "echo '===PORTS==='; "
+            "for p in eth0 eth1 eth2 eth3 eth4 eth5 eth6 eth7; do "
+            "[ -d /sys/class/net/$p ] && echo \"$p|$(cat /sys/class/net/$p/carrier 2>/dev/null)|$(cat /sys/class/net/$p/speed 2>/dev/null)\"; done; "
+            "echo '===AMTM==='; ls /jffs/addons/ 2>/dev/null || true; "
+            "echo '===OPKG_COUNT==='; /opt/bin/opkg list-installed 2>/dev/null | wc -l || echo 0; "
+            "echo '===OPKG==='; /opt/bin/opkg list-installed 2>/dev/null | head -n 25 || true; "
+            "echo '===USB==='; cat /sys/bus/usb/devices/*/product 2>/dev/null || true; "
             "echo '===NVRAM==='; "
             "for k in dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
             "dhcp_dns1_x dhcp_dns2_x wan_dnsenable_x wan_dns1_x wan_dns2_x dnspriv_enable "
             "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
-            "reboot_schedule_enable smart_connect_x; do "
+            "reboot_schedule_enable smart_connect_x TM_EULA wrs_protect_enable wrs_mals_enable "
+            "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
             "echo '===LEASES==='; cat /var/lib/misc/dnsmasq.leases 2>/dev/null || true; "
             "echo '===DF==='; df -h /jffs /tmp /mnt/* 2>/dev/null | tail -n +2"
@@ -309,6 +329,24 @@ class SshService:
             enabled=nvram.get("vts_enable_x", "1") == "1",
         )
         temps = self._parse_temps(sections.get("TEMPS", []))
+        load_avg, kernel_stats = self._parse_kernel(sections.get("KERNEL", []), nvram)
+        radios = self._parse_radios(sections.get("WL6", []), sections.get("WL7", []), temps)
+        ssh_ports = self._parse_ports(sections.get("PORTS", []))
+        addons_usb = self._parse_addons_usb(
+            sections.get("AMTM", []),
+            sections.get("OPKG", []),
+            sections.get("OPKG_COUNT", []),
+            sections.get("USB", []),
+        )
+        aiprotection = AiProtectionInfo(
+            enabled=(nvram.get("wrs_protect_enable") == "1" or nvram.get("bwdpi_db_enable") == "1"),
+            malicious_blocking=nvram.get("wrs_mals_enable") == "1",
+            ips_enabled=nvram.get("wrs_vp_enable") == "1",
+            infected_blocking=nvram.get("wrs_cc_enable") == "1",
+            traffic_analyzer_enabled=nvram.get("bwdpi_db_enable") == "1",
+            qos_enabled=nvram.get("qos_enable") == "1",
+            eula_accepted=nvram.get("TM_EULA") == "1",
+        )
         return {
             "entware": entware,
             "extendno": extendno,
@@ -316,8 +354,120 @@ class SshService:
             "settings": settings,
             "port_forwards": port_forwards,
             "mac_names": mac_names,
+            "load_avg": load_avg,
+            "kernel": kernel_stats,
+            "radios": radios,
+            "ssh_ports": ssh_ports,
+            "addons_usb": addons_usb,
+            "aiprotection": aiprotection,
             **temps,
         }
+
+    @staticmethod
+    def _parse_kernel(lines: list[str], nv: dict[str, str]) -> tuple[list[float], KernelStats]:
+        load_avg: list[float] = []
+        ct_count: int | None = None
+        ct_max: int | None = None
+        fc_enabled: bool | None = None
+
+        if lines:
+            parts = lines[0].split()
+            for p in parts[:3]:
+                try:
+                    load_avg.append(round(float(p), 2))
+                except ValueError:
+                    pass
+        if len(lines) >= 2 and lines[1].isdigit():
+            ct_count = int(lines[1])
+        if len(lines) >= 3 and lines[2].isdigit():
+            ct_max = int(lines[2])
+
+        fc_text = " ".join(lines[3:]).lower()
+        if "enabled" in fc_text:
+            fc_enabled = True
+        elif nv.get("fc_disable") in ("0", "1"):
+            fc_enabled = nv.get("fc_disable") == "0"
+
+        runner_enabled = (nv.get("runner_disable") == "0") if nv.get("runner_disable") in ("0", "1") else fc_enabled
+        return load_avg, KernelStats(
+            conntrack_count=ct_count,
+            conntrack_max=ct_max,
+            flow_cache_enabled=fc_enabled,
+            runner_enabled=runner_enabled,
+        )
+
+    @staticmethod
+    def _parse_radios(wl6: list[str], wl7: list[str], temps: dict) -> list[RadioStatus]:
+        radios: list[RadioStatus] = []
+        for band, iface, lines, t_key in (
+            ("2.4GHz", "eth6", wl6, "temp_2g"),
+            ("5GHz", "eth7", wl7, "temp_5g"),
+        ):
+            if not lines:
+                continue
+            text = "\n".join(lines)
+            ssid_m = re.search(r'SSID:\s*"([^"]*)"', text)
+            noise_m = re.search(r"noise:\s*(-?\d+)\s*dBm", text, re.IGNORECASE)
+            ch_m = re.search(r"Chanspec:\s*[^\s]+\s+channel\s+(\d+)\s+(\d+)MHz", text, re.IGNORECASE)
+            if not ch_m:
+                ch_m2 = re.search(r"Primary channel:\s*(\d+)", text, re.IGNORECASE)
+                channel = int(ch_m2.group(1)) if ch_m2 else None
+                bw = None
+            else:
+                channel = int(ch_m.group(1))
+                bw = int(ch_m.group(2))
+
+            radios.append(
+                RadioStatus(
+                    band=band,  # type: ignore[arg-type]
+                    interface=iface,
+                    ssid=ssid_m.group(1) if ssid_m else "",
+                    enabled="radio is disabled" not in text.lower(),
+                    channel=channel,
+                    bandwidth_mhz=bw,
+                    noise_dbm=int(noise_m.group(1)) if noise_m else None,
+                    temp_c=temps.get(t_key),
+                )
+            )
+        return radios
+
+    @staticmethod
+    def _parse_ports(lines: list[str]) -> list[SwitchPortInfo]:
+        ports: list[SwitchPortInfo] = []
+        for line in lines:
+            parts = line.split("|")
+            if len(parts) != 3:
+                continue
+            iface, carrier, speed_str = parts
+            if iface in ("eth6", "eth7"):
+                continue
+            up = carrier == "1"
+            try:
+                speed = int(speed_str) if up and speed_str else 0
+            except ValueError:
+                speed = 1000 if up else 0
+            kind = "wan" if iface == "eth0" else "lan"
+            label = "WAN" if iface == "eth0" else f"Poort {iface}"
+            ports.append(SwitchPortInfo(id=iface, label=label, kind=kind, up=up, speed_mbps=speed))
+        return ports
+
+    @staticmethod
+    def _parse_addons_usb(
+        amtm_lines: list[str], opkg_lines: list[str], opkg_count_lines: list[str], usb_lines: list[str]
+    ) -> AddonsUsbInfo:
+        amtm = [x for x in amtm_lines if x and not x.startswith("shared-")]
+        pkgs = [x.split(" - ")[0].strip() for x in opkg_lines if " - " in x]
+        try:
+            total = int(opkg_count_lines[0]) if opkg_count_lines else len(pkgs)
+        except ValueError:
+            total = len(pkgs)
+        usbs = [x for x in usb_lines if x and "host controller" not in x.lower()]
+        return AddonsUsbInfo(
+            amtm_addons=amtm[:25],
+            entware_packages=pkgs[:25],
+            entware_total=total,
+            usb_devices=usbs,
+        )
 
     @staticmethod
     def _collect_mac_names(nv: dict[str, str], lease_lines: list[str]) -> dict[str, str]:

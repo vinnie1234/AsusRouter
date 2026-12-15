@@ -4,17 +4,22 @@ from datetime import datetime, timedelta, timezone
 import math
 import random
 from .models import (
+    AddonsUsbInfo,
+    AiProtectionInfo,
     ClientDevice,
     ConnectionInfo,
     DhcpDnsSettings,
     DhcpStaticLease,
+    KernelStats,
     MeshNode,
     PortForwardRule,
+    RadioStatus,
     RouterSettingsBundle,
     RouterSnapshot,
     SecuritySettings,
     SshStatus,
     StorageVolume,
+    SwitchPortInfo,
     SystemConfigSettings,
     SystemMetrics,
     TelemetryPoint,
@@ -237,6 +242,8 @@ class DemoRouterSimulator:
                     temp_2g=round(47.0 + random.uniform(-0.4, 0.6), 1),
                     temp_5g=round(54.2 + random.uniform(-0.5, 0.7), 1),
                     clients_online=len(self.clients),
+                    latency_ms=round(8.2 + random.uniform(-1.2, 3.5), 1),
+                    gateway_ms=round(0.9 + random.uniform(-0.2, 0.6), 1),
                 )
             )
 
@@ -257,6 +264,8 @@ class DemoRouterSimulator:
         temp_cpu = round(67.2 + random.uniform(-0.5, 0.9), 1)
         temp_2g = round(47.3 + random.uniform(-0.3, 0.4), 1)
         temp_5g = round(54.6 + random.uniform(-0.4, 0.6), 1)
+        latency = round(8.5 + random.uniform(-1.1, 2.8), 1)
+        gw_ms = round(0.9 + random.uniform(-0.2, 0.4), 1)
 
         online_count = sum(1 for c in self.clients if c.online and not c.blocked)
         point = TelemetryPoint(
@@ -269,6 +278,8 @@ class DemoRouterSimulator:
             temp_2g=temp_2g,
             temp_5g=temp_5g,
             clients_online=online_count,
+            latency_ms=latency,
+            gateway_ms=gw_ms,
         )
         self.history.append(point)
         if len(self.history) > 180:
@@ -315,6 +326,9 @@ class DemoRouterSimulator:
                 total_tx_gb=318.9,
                 link_speed_mbps=1000,
                 ddns_host=self.settings.security.ddns_hostname,
+                latency_ms=latency,
+                gateway_ms=gw_ms,
+                packet_loss_pct=0.0,
             ),
             telemetry=list(self.history),
             clients=list(self.clients),
@@ -334,6 +348,54 @@ class DemoRouterSimulator:
                 ),
             ],
             port_forwards=list(self.port_forwards),
+            ports=[
+                SwitchPortInfo(id="wan", label="WAN", kind="wan", up=True, speed_mbps=1000),
+                SwitchPortInfo(id="lan1", label="LAN 1", kind="lan", up=True, speed_mbps=1000),
+                SwitchPortInfo(id="lan2", label="LAN 2", kind="lan", up=True, speed_mbps=1000),
+                SwitchPortInfo(id="lan3", label="LAN 3", kind="lan", up=False, speed_mbps=0),
+                SwitchPortInfo(id="lan4", label="LAN 4", kind="lan", up=True, speed_mbps=100),
+                SwitchPortInfo(id="lan5", label="LAN 5", kind="lan", up=False, speed_mbps=0),
+                SwitchPortInfo(id="lan6", label="LAN 6", kind="lan", up=False, speed_mbps=0),
+                SwitchPortInfo(id="lan7", label="LAN 7", kind="lan", up=False, speed_mbps=0),
+                SwitchPortInfo(id="lan8", label="LAN 8", kind="lan", up=False, speed_mbps=0),
+            ],
+            radios=[
+                RadioStatus(
+                    band="2.4GHz",
+                    interface="eth6",
+                    ssid="HomeNet_IoT",
+                    enabled=True,
+                    channel=6,
+                    bandwidth_mhz=40,
+                    noise_dbm=-91,
+                    temp_c=temp_2g,
+                    clients_count=2,
+                ),
+                RadioStatus(
+                    band="5GHz",
+                    interface="eth7",
+                    ssid="HomeNet_5G",
+                    enabled=True,
+                    channel=100,
+                    bandwidth_mhz=160,
+                    noise_dbm=-94,
+                    temp_c=temp_5g,
+                    clients_count=5,
+                ),
+            ],
+            kernel=KernelStats(
+                conntrack_count=642,
+                conntrack_max=30720,
+                flow_cache_enabled=True,
+                runner_enabled=True,
+            ),
+            addons_usb=AddonsUsbInfo(
+                amtm_addons=["scmerlin", "diversion", "skynet"],
+                entware_packages=["nginx", "htop", "curl", "nano"],
+                entware_total=18,
+                usb_devices=["SanDisk Extreme USB 3.2"],
+            ),
+            aiprotection=AiProtectionInfo(enabled=False),
             ssh=SshStatus(
                 enabled=ssh_enabled,
                 connected=ssh_enabled,

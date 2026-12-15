@@ -42,7 +42,7 @@ export function SystemView({
     smart_connect: boolean;
   }) => void;
 }) {
-  const { system, ssh, connection, settings } = snapshot;
+  const { system, ssh, connection, settings, addons_usb } = snapshot;
   const sshReady = settings.loaded_via_ssh || connection.mode === 'demo';
 
   const [logs, setLogs] = useState<string[]>([]);
@@ -358,6 +358,59 @@ export function SystemView({
           )}
         </Card>
       </div>
+
+      {/* AMTM, Entware & USB Devices */}
+      {(addons_usb.amtm_addons.length > 0 ||
+        addons_usb.entware_total > 0 ||
+        addons_usb.usb_devices.length > 0) && (
+        <Card className="p-5">
+          <h3 className="mb-3 text-sm font-semibold text-white">
+            AMTM Add-ons, Entware & USB-apparaten
+          </h3>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+            <div>
+              <div className="mb-1.5 text-slate-400">AMTM / JFFS Add-ons</div>
+              <div className="flex flex-wrap gap-1.5">
+                {addons_usb.amtm_addons.length > 0 ? (
+                  addons_usb.amtm_addons.map((a) => (
+                    <Badge key={a} tone="sky">
+                      {a}
+                    </Badge>
+                  ))
+                ) : (
+                  <span className="text-slate-500">Geen AMTM add-ons</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-slate-400">
+                Entware Pakketten ({addons_usb.entware_total})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {addons_usb.entware_packages.length > 0 ? (
+                  addons_usb.entware_packages.slice(0, 12).map((p) => (
+                    <Badge key={p} tone="neutral">
+                      {p}
+                    </Badge>
+                  ))
+                ) : (
+                  <span className="text-slate-500">Entware niet geïnstalleerd</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-slate-400">USB 3.0 Apparaten</div>
+              <div className="space-y-1 text-slate-200">
+                {addons_usb.usb_devices.length > 0 ? (
+                  addons_usb.usb_devices.map((u, idx) => <div key={idx}>{u}</div>)
+                ) : (
+                  <span className="text-slate-500">Geen USB-apparaten aangesloten</span>
+                )}
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* Live Syslog */}
       <Card className="p-5">

@@ -8,6 +8,8 @@ export interface TelemetryPoint {
   temp_2g: number | null;
   temp_5g: number | null;
   clients_online: number;
+  latency_ms?: number | null;
+  gateway_ms?: number | null;
 }
 
 export interface WanInfo {
@@ -22,6 +24,54 @@ export interface WanInfo {
   total_tx_gb: number;
   link_speed_mbps: number | null;
   ddns_host: string | null;
+  latency_ms?: number | null;
+  gateway_ms?: number | null;
+  packet_loss_pct?: number;
+}
+
+export interface SwitchPortInfo {
+  id: string;
+  label: string;
+  kind: 'wan' | 'lan';
+  up: boolean;
+  speed_mbps: number;
+  duplex: string;
+}
+
+export interface RadioStatus {
+  band: '2.4GHz' | '5GHz' | '6GHz';
+  interface: string;
+  ssid: string;
+  enabled: boolean;
+  channel: number | null;
+  bandwidth_mhz: number | null;
+  noise_dbm: number | null;
+  temp_c: number | null;
+  clients_count: number;
+}
+
+export interface KernelStats {
+  conntrack_count: number | null;
+  conntrack_max: number | null;
+  flow_cache_enabled: boolean | null;
+  runner_enabled: boolean | null;
+}
+
+export interface AddonsUsbInfo {
+  amtm_addons: string[];
+  entware_packages: string[];
+  entware_total: number;
+  usb_devices: string[];
+}
+
+export interface AiProtectionInfo {
+  enabled: boolean;
+  malicious_blocking: boolean;
+  ips_enabled: boolean;
+  infected_blocking: boolean;
+  traffic_analyzer_enabled: boolean;
+  qos_enabled: boolean;
+  eula_accepted: boolean;
 }
 
 export interface SystemMetrics {
@@ -288,6 +338,11 @@ export interface RouterSnapshot {
   vpns: VpnItem[];
   mesh_nodes: MeshNode[];
   port_forwards: PortForwardRule[];
+  ports: SwitchPortInfo[];
+  radios: RadioStatus[];
+  kernel: KernelStats;
+  addons_usb: AddonsUsbInfo;
+  aiprotection: AiProtectionInfo;
   ssh: SshStatus;
   settings: RouterSettingsBundle;
 }

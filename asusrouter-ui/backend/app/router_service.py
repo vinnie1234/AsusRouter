@@ -16,6 +16,8 @@ from .firmware_service import FirmwareService
 from .history_service import HistoryService
 from .models import (
     ActionResponse,
+    AddonsUsbInfo,
+    AiProtectionInfo,
     ClientConnectionEntry,
     ClientDestinationHistory,
     ClientDevice,
@@ -26,13 +28,16 @@ from .models import (
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
     FirmwareStatus,
+    KernelStats,
     MeshNode,
     PortForwardAddRequest,
     PortForwardRule,
+    RadioStatus,
     RouterSettingsBundle,
     RouterSnapshot,
     SecurityUpdateRequest,
     SshStatus,
+    SwitchPortInfo,
     SystemConfigUpdateRequest,
     SystemMetrics,
     TelemetryPoint,
@@ -134,6 +139,7 @@ class RouterService:
         self._fetch_sem = asyncio.Semaphore(3)
 
         self._history: list[TelemetryPoint] = []
+        self._latency_samples: list[bool] = []
         self._latest_snapshot: Optional[RouterSnapshot] = None
         self._last_error: Optional[str] = None
         self._subscribers: set[asyncio.Queue[RouterSnapshot]] = set()
@@ -287,20 +293,43 @@ class RouterService:
                 self._broadcast(err_snap)
                 return err_snap
 
+    async def _probe_tcp_ms(self, host: str, port: int, timeout: float = 1.2) -> float | None:
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+            elapsed = (loop.time() - t0) * 1000.0
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return round(elapsed, 1)
+        except Exception:
+            return None
+
     async def _collect_live_snapshot(self, router: Any, force_heavy: bool = False) -> RouterSnapshot:
         now = datetime.now(timezone.utc)
         mono_now = asyncio.get_running_loop().time()
 
-        # Fast live telemetry on every tick (only 5 lightweight requests)
-        cpu_data, ram_data, temp_data, net_data, wan_data = await asyncio.gather(
+        # Fast live telemetry + latency probe on every tick
+        cpu_data, ram_data, temp_data, net_data, wan_data, wan_ms, gw_ms = await asyncio.gather(
             self._fetch_domain(router, "CPU"),
             self._fetch_domain(router, "RAM"),
             self._fetch_domain(router, "TEMPERATURE"),
             self._fetch_domain(router, "NETWORK", "TRAFFIC"),
             self._fetch_domain(router, "WAN"),
+            self._probe_tcp_ms("1.1.1.1", 443),
+            self._probe_tcp_ms(self.config.router_host, self.config.effective_port or 8443),
+        )
+        self._latency_samples.append(wan_ms is not None)
+        if len(self._latency_samples) > 20:
+            self._latency_samples = self._latency_samples[-20:]
+        loss_pct = round(
+            (sum(1 for ok in self._latency_samples if not ok) / len(self._latency_samples)) * 100.0, 1
         )
 
-        # Heavy metadata (clients, WLAN, VPN, Mesh, SSH) every 12s or when forced
+        # Heavy metadata (clients, WLAN, VPN, Mesh, Ports, SSH) every 12s or when forced
         if force_heavy or not self._heavy_cache or (mono_now - self._last_heavy_fetch) >= 12.0:
             (
                 clients_data,
@@ -313,6 +342,7 @@ class RouterService:
                 wg_s_data,
                 led_data,
                 pf_data,
+                ports_data,
                 boottime_data,
                 fw_data,
                 sysinfo_data,
@@ -328,6 +358,7 @@ class RouterService:
                 self._fetch_domain(router, "WIREGUARD_SERVER"),
                 self._fetch_domain(router, "LED"),
                 self._fetch_domain(router, "PORT_FORWARDING"),
+                self._fetch_domain(router, "PORTS"),
                 self._fetch_domain(router, "BOOTTIME"),
                 self._fetch_domain(router, "FIRMWARE"),
                 self._fetch_domain(router, "SYSINFO", "DEVICEMAP"),
@@ -344,6 +375,7 @@ class RouterService:
                 "wg_s_data": wg_s_data if wg_s_data is not None else self._heavy_cache.get("wg_s_data"),
                 "led_data": led_data if led_data is not None else self._heavy_cache.get("led_data"),
                 "pf_data": pf_data if pf_data is not None else self._heavy_cache.get("pf_data"),
+                "ports_data": ports_data if ports_data is not None else self._heavy_cache.get("ports_data"),
                 "boottime_data": boottime_data if boottime_data is not None else self._heavy_cache.get("boottime_data"),
                 "fw_data": fw_data if fw_data is not None else self._heavy_cache.get("fw_data"),
                 "sysinfo_data": sysinfo_data if sysinfo_data is not None else self._heavy_cache.get("sysinfo_data"),
@@ -361,6 +393,7 @@ class RouterService:
             wg_s_data = self._heavy_cache.get("wg_s_data")
             led_data = self._heavy_cache.get("led_data")
             pf_data = self._heavy_cache.get("pf_data")
+            ports_data = self._heavy_cache.get("ports_data")
             boottime_data = self._heavy_cache.get("boottime_data")
             fw_data = self._heavy_cache.get("fw_data")
             sysinfo_data = self._heavy_cache.get("sysinfo_data")
@@ -398,6 +431,9 @@ class RouterService:
 
         # WAN & Speeds
         wan_info = self._extract_wan_info(wan_data, net_data)
+        wan_info.latency_ms = wan_ms
+        wan_info.gateway_ms = gw_ms
+        wan_info.packet_loss_pct = loss_pct
 
         # Identity / Firmware / Uptime
         model = str(_get(self._identity, "model", default=self.config.router_model or "RT-AX88U"))
@@ -428,6 +464,11 @@ class RouterService:
         wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
+        ports = self._extract_ports(ports_data, ssh_extras.get("ssh_ports"))
+        radios = self._build_radios(ssh_extras.get("radios"), wlans, clients, temp_2g, temp_5g)
+        kernel_stats: KernelStats = ssh_extras.get("kernel") or KernelStats()
+        addons_usb: AddonsUsbInfo = ssh_extras.get("addons_usb") or AddonsUsbInfo()
+        aiprotection: AiProtectionInfo = ssh_extras.get("aiprotection") or AiProtectionInfo(enabled=False)
 
         port_forwards = ssh_extras.get("port_forwards") or self._extract_port_forwards(pf_data)
         settings_bundle: RouterSettingsBundle = ssh_extras.get("settings") or RouterSettingsBundle(
@@ -456,6 +497,8 @@ class RouterService:
             temp_2g=temp_2g,
             temp_5g=temp_5g,
             clients_online=sum(1 for c in clients if c.online),
+            latency_ms=wan_ms,
+            gateway_ms=gw_ms,
         )
         self._history.append(point)
         if len(self._history) > 180:
@@ -486,6 +529,7 @@ class RouterService:
                 temp_2g=temp_2g,
                 temp_5g=temp_5g,
                 led_enabled=led_enabled,
+                load_avg=ssh_extras.get("load_avg", []),
             ),
             wan=wan_info,
             telemetry=list(self._history),
@@ -494,6 +538,11 @@ class RouterService:
             vpns=vpns,
             mesh_nodes=mesh_nodes,
             port_forwards=port_forwards,
+            ports=ports,
+            radios=radios,
+            kernel=kernel_stats,
+            addons_usb=addons_usb,
+            aiprotection=aiprotection,
             ssh=ssh_status,
             settings=settings_bundle,
         )
@@ -812,6 +861,68 @@ class RouterService:
                 )
             )
         return nodes
+
+    def _extract_ports(
+        self, ports_data: Any, ssh_ports: list[SwitchPortInfo] | None
+    ) -> list[SwitchPortInfo]:
+        result: list[SwitchPortInfo] = []
+        if isinstance(ports_data, dict):
+            # asusrouter AsusData.PORTS returns {PortType.WAN: {...}, PortType.LAN: {...}} or flat port dicts
+            for ptype, group in ports_data.items():
+                ptype_str = str(getattr(ptype, "value", ptype)).lower()
+                kind = "wan" if "wan" in ptype_str else "lan"
+                if isinstance(group, dict):
+                    for pid, pinfo in group.items():
+                        link_rate = _to_int(_get(pinfo, "link_rate", "speed", default=0), 0) or 0
+                        plugged = bool(_get(pinfo, "plugged", "state", "up", default=link_rate > 0))
+                        label = "WAN" if kind == "wan" else f"LAN {pid}"
+                        result.append(
+                            SwitchPortInfo(
+                                id=f"{kind}_{pid}",
+                                label=label,
+                                kind=kind,  # type: ignore[arg-type]
+                                up=plugged or link_rate > 0,
+                                speed_mbps=link_rate,
+                            )
+                        )
+        if not result and ssh_ports:
+            return ssh_ports
+        # Sort WAN first, then LAN 1..8
+        result.sort(key=lambda p: (0 if p.kind == "wan" else 1, p.id))
+        return result
+
+    def _build_radios(
+        self,
+        ssh_radios: list[RadioStatus] | None,
+        wlans: list[WlanNetwork],
+        clients: list[ClientDevice],
+        temp_2g: float | None,
+        temp_5g: float | None,
+    ) -> list[RadioStatus]:
+        if ssh_radios:
+            for r in ssh_radios:
+                r.clients_count = sum(1 for c in clients if c.online and c.connection_type == r.band)
+                if not r.ssid:
+                    match = next((w for w in wlans if not w.is_guest and w.band == r.band), None)
+                    if match:
+                        r.ssid = match.ssid
+            return ssh_radios
+
+        radios: list[RadioStatus] = []
+        for band, iface, temp in (("2.4GHz", "eth6", temp_2g), ("5GHz", "eth7", temp_5g)):
+            main_w = next((w for w in wlans if not w.is_guest and w.band == band), None)
+            radios.append(
+                RadioStatus(
+                    band=band,  # type: ignore[arg-type]
+                    interface=iface,
+                    ssid=main_w.ssid if main_w else "",
+                    enabled=main_w.enabled if main_w else True,
+                    channel=main_w.channel if main_w else None,
+                    temp_c=temp,
+                    clients_count=sum(1 for c in clients if c.online and c.connection_type == band),
+                )
+            )
+        return radios
 
     def _extract_port_forwards(self, pf_data: Any) -> list[PortForwardRule]:
         rules: list[PortForwardRule] = []

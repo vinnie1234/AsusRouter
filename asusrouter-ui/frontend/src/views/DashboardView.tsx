@@ -3,11 +3,15 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Cpu,
+  EthernetPort,
+  Gauge,
   Globe,
   HardDrive,
   Laptop,
   Lightbulb,
+  Radio,
   Shield,
+  ShieldCheck,
   Thermometer,
   Wifi,
 } from 'lucide-react';
@@ -41,7 +45,19 @@ export function DashboardView({
   onNavigate: (tab: string) => void;
   onSelectClient: (mac: string) => void;
 }) {
-  const { system, wan, clients, telemetry, wlans, vpns, mesh_nodes } = snapshot;
+  const {
+    system,
+    wan,
+    clients,
+    telemetry,
+    wlans,
+    vpns,
+    mesh_nodes,
+    ports,
+    radios,
+    kernel,
+    aiprotection,
+  } = snapshot;
 
   const onlineClients = clients.filter((c) => c.online && !c.blocked);
   const wiredCount = onlineClients.filter((c) => c.connection_type === 'wired').length;
@@ -49,7 +65,11 @@ export function DashboardView({
 
   const labels = telemetry.map((t) => t.timestamp);
   const guestWlan = wlans.find((w) => w.is_guest);
-  const primaryVpn = vpns.find((v) => v.kind === 'wireguard_client' || v.kind === 'openvpn_client');
+  const primaryVpn = vpns.find(
+    (v) => v.kind === 'wireguard_client' || v.kind === 'openvpn_client'
+  );
+
+  const hasLatencyData = telemetry.some((t) => t.latency_ms !== null && t.latency_ms !== undefined);
 
   return (
     <div className="space-y-5">
@@ -74,6 +94,9 @@ export function DashboardView({
                   {wan.connected ? 'Internet Online' : 'WAN Offline'}
                 </Badge>
                 <Badge tone="sky">Merlin {system.firmware}</Badge>
+                {wan.latency_ms !== null && wan.latency_ms !== undefined && (
+                  <Badge tone="emerald">Ping {wan.latency_ms} ms</Badge>
+                )}
                 {firmware?.update_available && (
                   <button
                     type="button"
@@ -87,15 +110,11 @@ export function DashboardView({
               <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-400">
                 <span>
                   Publiek IP:{' '}
-                  <strong className="tabular-nums font-medium text-slate-200">
-                    {wan.ip}
-                  </strong>
+                  <strong className="tabular-nums font-medium text-slate-200">{wan.ip}</strong>
                 </span>
                 <span>
                   Gateway:{' '}
-                  <strong className="tabular-nums font-medium text-slate-200">
-                    {wan.gateway}
-                  </strong>
+                  <strong className="tabular-nums font-medium text-slate-200">{wan.gateway}</strong>
                 </span>
                 <span>
                   DNS:{' '}
@@ -121,14 +140,63 @@ export function DashboardView({
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-right">
-              <div className="text-[11px] text-slate-400">WAN Link</div>
-              <div className="tabular-nums text-sm font-semibold text-emerald-400">
-                {wan.link_speed_mbps ? `${wan.link_speed_mbps} Mbps` : '1 Gbps'}
+              <div className="text-[11px] text-slate-400">Packet Loss</div>
+              <div
+                className={`tabular-nums text-sm font-semibold ${
+                  (wan.packet_loss_pct ?? 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
+                }`}
+              >
+                {(wan.packet_loss_pct ?? 0).toFixed(1)}%
               </div>
             </div>
           </div>
         </div>
       </Card>
+
+      {/* Switch Ports Visual Faceplate (UniFi-style) */}
+      {ports.length > 0 && (
+        <Card className="p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <EthernetPort className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-white">
+                Fysieke Switch-poorten ({ports.filter((p) => p.up).length}/{ports.length} actief)
+              </h3>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" /> 1 Gbps+
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-amber-400" /> 100 Mbps
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-slate-700" /> Leeg
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+            {ports.map((p) => {
+              const colorCls = !p.up
+                ? 'border-slate-800 bg-slate-900/50 text-slate-500'
+                : p.speed_mbps >= 1000
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300';
+              return (
+                <div
+                  key={p.id}
+                  className={`flex flex-col items-center rounded-xl border px-2 py-2.5 text-center ${colorCls}`}
+                >
+                  <div className="text-[11px] font-semibold">{p.label}</div>
+                  <div className="mt-1 tabular-nums text-[10px] opacity-85">
+                    {p.up ? (p.speed_mbps >= 1000 ? `${p.speed_mbps / 1000} Gbps` : `${p.speed_mbps} Mbps`) : 'Leeg'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -197,9 +265,7 @@ export function DashboardView({
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-white">
-                WAN Bandbreedte (Live)
-              </h3>
+              <h3 className="text-sm font-semibold text-white">WAN Bandbreedte (Live)</h3>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
@@ -210,16 +276,8 @@ export function DashboardView({
             labels={labels}
             unit=" Mbps"
             series={[
-              {
-                label: 'Download',
-                color: '#38BDF8',
-                values: telemetry.map((t) => t.rx_mbps),
-              },
-              {
-                label: 'Upload',
-                color: '#10B981',
-                values: telemetry.map((t) => t.tx_mbps),
-              },
+              { label: 'Download', color: '#38BDF8', values: telemetry.map((t) => t.rx_mbps) },
+              { label: 'Upload', color: '#10B981', values: telemetry.map((t) => t.tx_mbps) },
             ]}
           />
         </Card>
@@ -228,12 +286,14 @@ export function DashboardView({
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Cpu className="h-4 w-4 text-amber-400" />
-              <h3 className="text-sm font-semibold text-white">
-                Router Belasting (CPU & RAM)
-              </h3>
+              <h3 className="text-sm font-semibold text-white">Router Belasting (CPU & RAM)</h3>
             </div>
             <span className="tabular-nums text-xs text-slate-500">
-              {system.cpu_cores.length ? `${system.cpu_cores.length} cores` : 'Quad-Core HND'}
+              {system.load_avg.length
+                ? `Load: ${system.load_avg.join(' / ')}`
+                : system.cpu_cores.length
+                  ? `${system.cpu_cores.length} cores`
+                  : 'Quad-Core HND'}
             </span>
           </div>
           <AreaChart
@@ -241,20 +301,173 @@ export function DashboardView({
             unit="%"
             maxOverride={100}
             series={[
-              {
-                label: 'CPU',
-                color: '#F59E0B',
-                values: telemetry.map((t) => t.cpu_percent),
-              },
-              {
-                label: 'RAM',
-                color: '#818CF8',
-                values: telemetry.map((t) => t.ram_percent),
-              },
+              { label: 'CPU', color: '#F59E0B', values: telemetry.map((t) => t.cpu_percent) },
+              { label: 'RAM', color: '#818CF8', values: telemetry.map((t) => t.ram_percent) },
             ]}
           />
         </Card>
       </div>
+
+      {/* Latency + Radio Status Cards + Kernel Telemetry */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        {hasLatencyData && (
+          <Card className="p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Gauge className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-white">Internet Latency (ms)</h3>
+              </div>
+              <span className="tabular-nums text-xs text-slate-400">
+                1.1.1.1: {wan.latency_ms ?? '—'} ms
+              </span>
+            </div>
+            <AreaChart
+              height={150}
+              labels={labels}
+              unit=" ms"
+              series={[
+                {
+                  label: 'Internet',
+                  color: '#10B981',
+                  values: telemetry.map((t) => t.latency_ms ?? 0),
+                },
+                {
+                  label: 'Router LAN',
+                  color: '#38BDF8',
+                  values: telemetry.map((t) => t.gateway_ms ?? 0),
+                },
+              ]}
+            />
+          </Card>
+        )}
+
+        {/* Wi-Fi Radio Cards */}
+        <Card className={`p-5 ${hasLatencyData ? '' : 'xl:col-span-2'}`}>
+          <div className="mb-3 flex items-center gap-2">
+            <Radio className="h-4 w-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-white">Wi-Fi Radio Status</h3>
+          </div>
+          <div className="space-y-2.5">
+            {radios.map((r) => (
+              <div
+                key={r.interface}
+                className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/60 px-3.5 py-2.5 text-xs"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-white">{r.band}</span>
+                    <Badge tone={r.enabled ? 'emerald' : 'neutral'}>
+                      {r.enabled ? 'Actief' : 'Uit'}
+                    </Badge>
+                    {r.ssid && <span className="text-slate-400">{r.ssid}</span>}
+                  </div>
+                  <div className="mt-1 tabular-nums text-[11px] text-slate-400">
+                    {r.channel ? `Kanaal ${r.channel}` : 'Auto'}
+                    {r.bandwidth_mhz ? ` (${r.bandwidth_mhz} MHz)` : ''}
+                    {r.noise_dbm !== null ? ` · Noise ${r.noise_dbm} dBm` : ''}
+                  </div>
+                </div>
+                <div className="text-right tabular-nums">
+                  <div className="font-semibold text-slate-200">{r.clients_count} clients</div>
+                  <div className="text-[11px] text-amber-300">
+                    {r.temp_c !== null ? `${r.temp_c}°C` : r.interface}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        {/* Kernel / NAT / Hardware Acceleration */}
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-indigo-400" />
+            <h3 className="text-sm font-semibold text-white">Kernel & Offload</h3>
+          </div>
+          <dl className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <dt className="text-slate-400">NAT Conntrack Sessies</dt>
+              <dd className="tabular-nums font-semibold text-white">
+                {kernel.conntrack_count !== null
+                  ? `${kernel.conntrack_count} / ${kernel.conntrack_max ?? '—'}`
+                  : 'SSH vereist'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <dt className="text-slate-400">Load Average (1/5/15m)</dt>
+              <dd className="tabular-nums font-semibold text-white">
+                {system.load_avg.length ? system.load_avg.join(' · ') : '—'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <dt className="text-slate-400">Broadcom Flow Cache</dt>
+              <dd>
+                {kernel.flow_cache_enabled === null ? (
+                  <span className="text-slate-500">—</span>
+                ) : (
+                  <Badge tone={kernel.flow_cache_enabled ? 'emerald' : 'amber'}>
+                    {kernel.flow_cache_enabled ? 'Actief' : 'Uit'}
+                  </Badge>
+                )}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <dt className="text-slate-400">Runner HW Offload</dt>
+              <dd>
+                {kernel.runner_enabled === null ? (
+                  <span className="text-slate-500">—</span>
+                ) : (
+                  <Badge tone={kernel.runner_enabled ? 'emerald' : 'amber'}>
+                    {kernel.runner_enabled ? 'Actief' : 'Uit'}
+                  </Badge>
+                )}
+              </dd>
+            </div>
+          </dl>
+        </Card>
+      </div>
+
+      {/* Conditional Trend Micro AiProtection & Traffic Analyzer (ONLY shown when enabled!) */}
+      {aiprotection.enabled && (
+        <Card className="p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-white">
+                AiProtection & Traffic Analyzer (Trend Micro)
+              </h3>
+            </div>
+            <Badge tone="emerald">Ingeschakeld op router</Badge>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
+              <div className="text-slate-400">Kwaadaardige sites</div>
+              <div className="mt-1 font-semibold text-emerald-300">
+                {aiprotection.malicious_blocking ? 'Geblokkeerd' : 'Uit'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
+              <div className="text-slate-400">Two-Way IPS</div>
+              <div className="mt-1 font-semibold text-emerald-300">
+                {aiprotection.ips_enabled ? 'Actief' : 'Uit'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
+              <div className="text-slate-400">Geïnfecteerde apparaten</div>
+              <div className="mt-1 font-semibold text-emerald-300">
+                {aiprotection.infected_blocking ? 'Beschermd' : 'Uit'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
+              <div className="text-slate-400">Traffic Analyzer / QoS</div>
+              <div className="mt-1 font-semibold text-sky-300">
+                {aiprotection.traffic_analyzer_enabled ? 'Aan' : 'Uit'}
+                {aiprotection.qos_enabled ? ' · QoS Aan' : ''}
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* Quick Controls + Top Clients */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -282,9 +495,7 @@ export function DashboardView({
                 <div className="flex items-center gap-3">
                   <Wifi className="h-4 w-4 text-sky-400" />
                   <div>
-                    <div className="text-sm font-medium text-slate-200">
-                      {guestWlan.ssid}
-                    </div>
+                    <div className="text-sm font-medium text-slate-200">{guestWlan.ssid}</div>
                     <div className="text-xs text-slate-500">
                       Gastnetwerk · {guestWlan.band}
                     </div>
@@ -304,9 +515,7 @@ export function DashboardView({
                 <div className="flex items-center gap-3">
                   <Shield className="h-4 w-4 text-emerald-400" />
                   <div>
-                    <div className="text-sm font-medium text-slate-200">
-                      {primaryVpn.name}
-                    </div>
+                    <div className="text-sm font-medium text-slate-200">{primaryVpn.name}</div>
                     <div className="text-xs text-slate-500">{primaryVpn.state}</div>
                   </div>
                 </div>

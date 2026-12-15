@@ -14,6 +14,8 @@ class TelemetryPoint(BaseModel):
     temp_2g: float | None = None
     temp_5g: float | None = None
     clients_online: int = 0
+    latency_ms: float | None = None
+    gateway_ms: float | None = None
 
 
 class WanInfo(BaseModel):
@@ -28,6 +30,54 @@ class WanInfo(BaseModel):
     total_tx_gb: float = 0.0
     link_speed_mbps: int | None = None
     ddns_host: str | None = None
+    latency_ms: float | None = None
+    gateway_ms: float | None = None
+    packet_loss_pct: float = 0.0
+
+
+class SwitchPortInfo(BaseModel):
+    id: str
+    label: str
+    kind: Literal["wan", "lan"] = "lan"
+    up: bool = False
+    speed_mbps: int = 0
+    duplex: str = "Full"
+
+
+class RadioStatus(BaseModel):
+    band: Literal["2.4GHz", "5GHz", "6GHz"]
+    interface: str
+    ssid: str = ""
+    enabled: bool = True
+    channel: int | None = None
+    bandwidth_mhz: int | None = None
+    noise_dbm: int | None = None
+    temp_c: float | None = None
+    clients_count: int = 0
+
+
+class KernelStats(BaseModel):
+    conntrack_count: int | None = None
+    conntrack_max: int | None = None
+    flow_cache_enabled: bool | None = None
+    runner_enabled: bool | None = None
+
+
+class AddonsUsbInfo(BaseModel):
+    amtm_addons: list[str] = Field(default_factory=list)
+    entware_packages: list[str] = Field(default_factory=list)
+    entware_total: int = 0
+    usb_devices: list[str] = Field(default_factory=list)
+
+
+class AiProtectionInfo(BaseModel):
+    enabled: bool = False
+    malicious_blocking: bool = False
+    ips_enabled: bool = False
+    infected_blocking: bool = False
+    traffic_analyzer_enabled: bool = False
+    qos_enabled: bool = False
+    eula_accepted: bool = False
 
 
 class SystemMetrics(BaseModel):
@@ -292,6 +342,11 @@ class RouterSnapshot(BaseModel):
     vpns: list[VpnItem] = Field(default_factory=list)
     mesh_nodes: list[MeshNode] = Field(default_factory=list)
     port_forwards: list[PortForwardRule] = Field(default_factory=list)
+    ports: list[SwitchPortInfo] = Field(default_factory=list)
+    radios: list[RadioStatus] = Field(default_factory=list)
+    kernel: KernelStats = Field(default_factory=KernelStats)
+    addons_usb: AddonsUsbInfo = Field(default_factory=AddonsUsbInfo)
+    aiprotection: AiProtectionInfo = Field(default_factory=AiProtectionInfo)
     ssh: SshStatus = Field(default_factory=SshStatus)
     settings: RouterSettingsBundle = Field(default_factory=RouterSettingsBundle)
 
