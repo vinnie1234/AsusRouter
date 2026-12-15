@@ -65,7 +65,7 @@ async def health() -> dict:
 @app.get("/api/snapshot", response_model=RouterSnapshot)
 async def get_snapshot(refresh: bool = Query(default=False)) -> RouterSnapshot:
     if refresh:
-        return await router_service.refresh_once()
+        return await router_service.refresh_once(force_heavy=True)
     return await router_service.get_snapshot()
 
 

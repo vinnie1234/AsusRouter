@@ -132,6 +132,9 @@ class RouterService:
         self._latest_snapshot: Optional[RouterSnapshot] = None
         self._last_error: Optional[str] = None
         self._subscribers: set[asyncio.Queue[RouterSnapshot]] = set()
+        self._client_memory: dict[str, dict[str, Any]] = {}
+        self._last_heavy_fetch: float = 0.0
+        self._heavy_cache: dict[str, Any] = {}
 
     @property
     def is_demo_mode(self) -> bool:
@@ -249,7 +252,7 @@ class RouterService:
                     continue
         return None
 
-    async def refresh_once(self) -> RouterSnapshot:
+    async def refresh_once(self, force_heavy: bool = False) -> RouterSnapshot:
         async with self._lock:
             if self.is_demo_mode:
                 snap = self.demo.build_snapshot(
@@ -265,7 +268,7 @@ class RouterService:
 
             try:
                 router = await self._ensure_connected()
-                snap = await self._collect_live_snapshot(router)
+                snap = await self._collect_live_snapshot(router, force_heavy=force_heavy)
                 self._last_error = None
                 self._latest_snapshot = snap
                 self._broadcast(snap)
@@ -278,50 +281,84 @@ class RouterService:
                 self._broadcast(err_snap)
                 return err_snap
 
-    async def _collect_live_snapshot(self, router: Any) -> RouterSnapshot:
+    async def _collect_live_snapshot(self, router: Any, force_heavy: bool = False) -> RouterSnapshot:
         now = datetime.now(timezone.utc)
+        mono_now = asyncio.get_running_loop().time()
 
-        (
-            cpu_data,
-            ram_data,
-            temp_data,
-            net_data,
-            wan_data,
-            clients_data,
-            wlan_data,
-            gwlan_data,
-            mesh_data,
-            ovpn_c_data,
-            ovpn_s_data,
-            wg_c_data,
-            wg_s_data,
-            led_data,
-            pf_data,
-            boottime_data,
-            fw_data,
-            sysinfo_data,
-            ssh_result,
-        ) = await asyncio.gather(
+        # Fast live telemetry on every tick (only 5 lightweight requests)
+        cpu_data, ram_data, temp_data, net_data, wan_data = await asyncio.gather(
             self._fetch_domain(router, "CPU"),
             self._fetch_domain(router, "RAM"),
             self._fetch_domain(router, "TEMPERATURE"),
             self._fetch_domain(router, "NETWORK", "TRAFFIC"),
             self._fetch_domain(router, "WAN"),
-            self._fetch_domain(router, "CLIENTS"),
-            self._fetch_domain(router, "WLAN"),
-            self._fetch_domain(router, "GWLAN"),
-            self._fetch_domain(router, "AIMESH"),
-            self._fetch_domain(router, "OPENVPN_CLIENT", "OPENVPN"),
-            self._fetch_domain(router, "OPENVPN_SERVER"),
-            self._fetch_domain(router, "WIREGUARD_CLIENT", "WIREGUARD"),
-            self._fetch_domain(router, "WIREGUARD_SERVER"),
-            self._fetch_domain(router, "LED"),
-            self._fetch_domain(router, "PORT_FORWARDING"),
-            self._fetch_domain(router, "BOOTTIME"),
-            self._fetch_domain(router, "FIRMWARE"),
-            self._fetch_domain(router, "SYSINFO", "DEVICEMAP"),
-            self.ssh.get_extras(),
         )
+
+        # Heavy metadata (clients, WLAN, VPN, Mesh, SSH) every 12s or when forced
+        if force_heavy or not self._heavy_cache or (mono_now - self._last_heavy_fetch) >= 12.0:
+            (
+                clients_data,
+                wlan_data,
+                gwlan_data,
+                mesh_data,
+                ovpn_c_data,
+                ovpn_s_data,
+                wg_c_data,
+                wg_s_data,
+                led_data,
+                pf_data,
+                boottime_data,
+                fw_data,
+                sysinfo_data,
+                ssh_result,
+            ) = await asyncio.gather(
+                self._fetch_domain(router, "CLIENTS"),
+                self._fetch_domain(router, "WLAN"),
+                self._fetch_domain(router, "GWLAN"),
+                self._fetch_domain(router, "AIMESH"),
+                self._fetch_domain(router, "OPENVPN_CLIENT", "OPENVPN"),
+                self._fetch_domain(router, "OPENVPN_SERVER"),
+                self._fetch_domain(router, "WIREGUARD_CLIENT", "WIREGUARD"),
+                self._fetch_domain(router, "WIREGUARD_SERVER"),
+                self._fetch_domain(router, "LED"),
+                self._fetch_domain(router, "PORT_FORWARDING"),
+                self._fetch_domain(router, "BOOTTIME"),
+                self._fetch_domain(router, "FIRMWARE"),
+                self._fetch_domain(router, "SYSINFO", "DEVICEMAP"),
+                self.ssh.get_extras(),
+            )
+            self._heavy_cache = {
+                "clients_data": clients_data if clients_data else self._heavy_cache.get("clients_data"),
+                "wlan_data": wlan_data if wlan_data is not None else self._heavy_cache.get("wlan_data"),
+                "gwlan_data": gwlan_data if gwlan_data is not None else self._heavy_cache.get("gwlan_data"),
+                "mesh_data": mesh_data if mesh_data is not None else self._heavy_cache.get("mesh_data"),
+                "ovpn_c_data": ovpn_c_data if ovpn_c_data is not None else self._heavy_cache.get("ovpn_c_data"),
+                "ovpn_s_data": ovpn_s_data if ovpn_s_data is not None else self._heavy_cache.get("ovpn_s_data"),
+                "wg_c_data": wg_c_data if wg_c_data is not None else self._heavy_cache.get("wg_c_data"),
+                "wg_s_data": wg_s_data if wg_s_data is not None else self._heavy_cache.get("wg_s_data"),
+                "led_data": led_data if led_data is not None else self._heavy_cache.get("led_data"),
+                "pf_data": pf_data if pf_data is not None else self._heavy_cache.get("pf_data"),
+                "boottime_data": boottime_data if boottime_data is not None else self._heavy_cache.get("boottime_data"),
+                "fw_data": fw_data if fw_data is not None else self._heavy_cache.get("fw_data"),
+                "sysinfo_data": sysinfo_data if sysinfo_data is not None else self._heavy_cache.get("sysinfo_data"),
+                "ssh_result": ssh_result,
+            }
+            self._last_heavy_fetch = mono_now
+        else:
+            clients_data = self._heavy_cache.get("clients_data")
+            wlan_data = self._heavy_cache.get("wlan_data")
+            gwlan_data = self._heavy_cache.get("gwlan_data")
+            mesh_data = self._heavy_cache.get("mesh_data")
+            ovpn_c_data = self._heavy_cache.get("ovpn_c_data")
+            ovpn_s_data = self._heavy_cache.get("ovpn_s_data")
+            wg_c_data = self._heavy_cache.get("wg_c_data")
+            wg_s_data = self._heavy_cache.get("wg_s_data")
+            led_data = self._heavy_cache.get("led_data")
+            pf_data = self._heavy_cache.get("pf_data")
+            boottime_data = self._heavy_cache.get("boottime_data")
+            fw_data = self._heavy_cache.get("fw_data")
+            sysinfo_data = self._heavy_cache.get("sysinfo_data")
+            ssh_result = self._heavy_cache.get("ssh_result", (SshStatus(enabled=self.config.ssh_enabled), {}))
 
         ssh_status, ssh_extras = ssh_result
 
@@ -528,15 +565,23 @@ class RouterService:
             raw_type_name = getattr(raw_type, "name", "")
             type_hint = f"{raw_type_val} {raw_type_name} {type(conn_info).__name__ if conn_info else ''}".lower()
 
-            if "disconnect" in type_hint or "offline" in type_hint:
+            # Check Wi-Fi bands BEFORE wired so "wlan" never matches "lan"!
+            if "disconnect" in type_hint or "offline" in type_hint or raw_type_val == -1:
                 ctype = "offline"
-            elif "wired" in type_hint or "lan" in type_hint or "eth" in type_hint:
-                ctype = "wired"
-            elif "6g" in type_hint or "6ghz" in type_hint or "wlan_6g" in type_hint:
+            elif "6g" in type_hint or "6ghz" in type_hint or "wlan_6g" in type_hint or raw_type_val == 3:
                 ctype = "6GHz"
-            elif "5g" in type_hint or "5ghz" in type_hint or "wlan_5g" in type_hint or "ac" in type_hint:
+            elif "5g" in type_hint or "5ghz" in type_hint or "wlan_5g" in type_hint or "ac" in type_hint or raw_type_val == 2:
                 ctype = "5GHz"
-            elif "2g" in type_hint or "2.4" in type_hint or "wlan_2g" in type_hint or "wlan" in type_hint:
+            elif "2g" in type_hint or "2.4" in type_hint or "wlan_2g" in type_hint or raw_type_val == 1:
+                ctype = "2.4GHz"
+            elif (
+                "wired" in type_hint
+                or "eth" in type_hint
+                or raw_type_val == 0
+                or ("lan" in type_hint and "wlan" not in type_hint)
+            ):
+                ctype = "wired"
+            elif "wlan" in type_hint:
                 ctype = "2.4GHz"
             else:
                 ctype = "unknown"
@@ -544,6 +589,9 @@ class RouterService:
             rssi = _to_int(_get(conn_info, "rssi", default=_get(raw, "rssi")))
             if ctype in ("unknown", "offline") and rssi is not None:
                 ctype = "5GHz" if rssi > -62 else "2.4GHz"
+            if ctype == "wired":
+                # Wired devices never have a Wi-Fi RSSI
+                rssi = None
 
             tx_rate = _to_float(_get(conn_info, "tx_rate", default=_get(raw, "tx_rate")), None)
             rx_rate = _to_float(_get(conn_info, "rx_rate", default=_get(raw, "rx_rate")), None)
@@ -578,14 +626,46 @@ class RouterService:
             internet_mode = str(getattr(mode_raw, "value", mode_raw))
             inet_state = _get(conn_info, "internet_state", default=_get(raw, "internet_state", default=True))
 
+            mac_up = str(mac).upper()
+            raw_name = str(
+                _get(
+                    desc,
+                    "name",
+                    "nick_name",
+                    "nickName",
+                    "hostname",
+                    default=_get(raw, "name", "nick_name", "nickName", "hostname", default=""),
+                )
+            ).strip()
+            raw_vendor = _get(desc, "vendor", default=_get(raw, "vendor"))
+            if raw_vendor is not None:
+                raw_vendor = str(raw_vendor).strip() or None
+
+            # Preserve previously learned real name/vendor if ASUS networkmap returns bare MAC
+            mem = self._client_memory.get(mac_up, {})
+            if raw_name and not MAC_LIKE_RE.match(raw_name):
+                mem["name"] = raw_name
+            final_name = mem.get("name") or raw_name or mac_up
+
+            if raw_vendor:
+                mem["vendor"] = raw_vendor
+            final_vendor = mem.get("vendor") or raw_vendor
+
+            if ctype not in ("unknown", "offline"):
+                mem["connection_type"] = ctype
+            elif online and mem.get("connection_type"):
+                ctype = mem["connection_type"]
+
+            self._client_memory[mac_up] = mem
+
             items.append(
                 ClientDevice(
-                    mac=str(mac).upper(),
-                    name=str(_get(desc, "name", default=_get(raw, "name", "nickName", default=mac))),
+                    mac=mac_up,
+                    name=final_name,
                     ip=str(_get(conn_info, "ip_address", default=_get(raw, "ip", "ip_address", default="—"))),
                     ip_method=ip_method,
                     connection_type=ctype,  # type: ignore[arg-type]
-                    raw_connection_type=str(raw_type_val) if raw_type_val else None,
+                    raw_connection_type=str(raw_type_val) if raw_type_val is not None else None,
                     node_mac=_get(conn_info, "node", default=_get(raw, "node")),
                     rssi=rssi,
                     tx_rate_mbps=tx_rate,
@@ -596,7 +676,7 @@ class RouterService:
                     online_since=online_since,
                     blocked=(inet_state is False or "block" in internet_mode.lower()),
                     internet_mode=internet_mode,
-                    vendor=_get(desc, "vendor", default=_get(raw, "vendor")),
+                    vendor=final_vendor,
                     guest=bool(_get(conn_info, "guest", default=False)),
                 )
             )
@@ -844,7 +924,7 @@ class RouterService:
         router = await self._ensure_connected()
         state = AsusLED.ON if enabled else AsusLED.OFF
         await router.async_set_state(state)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Router LEDs {'aan' if enabled else 'uit'}")
 
     async def set_wlan(self, wlan_id: str, enabled: bool) -> ActionResponse:
@@ -865,11 +945,8 @@ class RouterService:
             if str(member.value).lower() == clean_id.lower() or member.name.lower() == clean_id.lower():
                 target = member
                 break
-        if target is not None:
-            await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=target)
-        else:
-            await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=clean_id)
-        await self.refresh_once()
+        await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=target) if target is not None else await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=clean_id)
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Wi-Fi {wlan_id} bijgewerkt")
 
     async def set_vpn(self, vpn_id: str, enabled: bool) -> ActionResponse:
@@ -905,7 +982,7 @@ class RouterService:
             raise ValueError(f"Onbekend VPN-type: {vpn_id}")
 
         await router.async_set_state(state, id=unit)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"VPN {vpn_id} {'ingeschakeld' if enabled else 'uitgeschakeld'}")
 
     async def set_client_block(self, mac: str, blocked: bool) -> ActionResponse:
@@ -934,7 +1011,7 @@ class RouterService:
             AsusParentalControl.SET if hasattr(AsusParentalControl, "SET") else AsusParentalControl.ADD,
             rule=rule,
         )
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Internet voor {mac} {'gepauzeerd' if blocked else 'hervat'}")
 
     async def wake_on_lan(self, mac: str) -> ActionResponse:
@@ -1007,7 +1084,7 @@ class RouterService:
             return ActionResponse(ok=True, message="DHCP & DNS instellingen opgeslagen (demo)")
 
         await self.ssh.update_dhcp_dns(req)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="DHCP & DNS opgeslagen en dnsmasq herstart")
 
     async def add_static_lease(self, mac: str, ip: str, name: str) -> ActionResponse:
@@ -1019,7 +1096,7 @@ class RouterService:
             return ActionResponse(ok=True, message=f"Statisch IP {ip} gereserveerd (demo)")
 
         await self.ssh.add_static_lease(mac, ip, name)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Statisch DHCP IP {ip} opgeslagen")
 
     async def delete_static_lease(self, mac: str) -> ActionResponse:
@@ -1031,7 +1108,7 @@ class RouterService:
             return ActionResponse(ok=True, message="Statische reservering verwijderd (demo)")
 
         await self.ssh.delete_static_lease(mac)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Statische reservering verwijderd")
 
     async def add_port_forward(self, req: PortForwardAddRequest) -> ActionResponse:
@@ -1050,7 +1127,7 @@ class RouterService:
             return ActionResponse(ok=True, message=f"Port forward '{req.name}' toegevoegd (demo)")
 
         await self.ssh.add_port_forward(req)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Port forward '{req.name}' opgeslagen en firewall herstart")
 
     async def delete_port_forward(self, index: int) -> ActionResponse:
@@ -1061,7 +1138,7 @@ class RouterService:
             return ActionResponse(ok=True, message="Port forward verwijderd (demo)")
 
         await self.ssh.delete_port_forward(index)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Port forward verwijderd")
 
     async def update_security(self, req: SecurityUpdateRequest) -> ActionResponse:
@@ -1077,7 +1154,7 @@ class RouterService:
             return ActionResponse(ok=True, message="Firewall & beveiliging bijgewerkt (demo)")
 
         await self.ssh.update_security(req)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Firewall & beveiliging opgeslagen")
 
     async def update_wlan_config(self, req: WlanEditRequest) -> ActionResponse:
@@ -1094,7 +1171,7 @@ class RouterService:
             return ActionResponse(ok=True, message=f"Wi-Fi '{req.ssid}' bijgewerkt (demo)")
 
         await self.ssh.update_wlan_config(req.id, req.ssid, req.password, req.hidden, req.channel)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Wi-Fi '{req.ssid}' opgeslagen (draadloos herstart)")
 
     async def update_system_config(self, req: SystemConfigUpdateRequest) -> ActionResponse:
@@ -1107,7 +1184,7 @@ class RouterService:
             return ActionResponse(ok=True, message="Systeeminstellingen opgeslagen (demo)")
 
         await self.ssh.update_system_config(req)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Systeeminstellingen opgeslagen")
 
     async def rename_client(self, mac: str, name: str) -> ActionResponse:
@@ -1119,5 +1196,5 @@ class RouterService:
             return ActionResponse(ok=True, message=f"Apparaat hernoemd naar {name} (demo)")
 
         await self.ssh.rename_client(mac, name)
-        await self.refresh_once()
+        await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"Apparaatnaam opgeslagen als {name}")
