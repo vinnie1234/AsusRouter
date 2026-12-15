@@ -813,6 +813,23 @@ class RouterService:
                 )
         return items
 
+    @staticmethod
+    def _fmt_vpn_field(val: Any) -> str | None:
+        if val is None:
+            return None
+        if isinstance(val, dict):
+            host = val.get("ip") or val.get("address") or val.get("host") or ""
+            port = val.get("port")
+            auth = val.get("auth")
+            base = f"{host}:{port}" if host and port else str(host or "")
+            if auth and base:
+                return f"{base} ({auth})"
+            return base or ", ".join(f"{k}={v}" for k, v in val.items() if v is not None) or None
+        if hasattr(val, "value"):
+            return str(val.value)
+        s = str(val).strip()
+        return s or None
+
     def _extract_vpns(self, ovpn_c: Any, ovpn_s: Any, wg_c: Any, wg_s: Any) -> list[VpnItem]:
         items: list[VpnItem] = []
         mapping = [
@@ -827,7 +844,8 @@ class RouterService:
             for unit, raw in data.items():
                 unit_int = _to_int(unit, 1) or 1
                 state_raw = _get(raw, "state", "status", default=False)
-                enabled = bool(state_raw) and str(state_raw).lower() not in {"0", "false", "disconnected", "stopped"}
+                state_val = getattr(state_raw, "value", state_raw)
+                enabled = bool(state_val) and str(state_val).lower() not in {"0", "false", "disconnected", "stopped"}
                 items.append(
                     VpnItem(
                         id=f"{prefix}_{unit_int}",
@@ -835,9 +853,9 @@ class RouterService:
                         kind=kind,  # type: ignore[arg-type]
                         name=str(_get(raw, "description", "name", default=f"{label} {unit_int}")),
                         enabled=enabled,
-                        state=str(state_raw),
-                        ip=_get(raw, "ip", "local_ip", "address"),
-                        remote=_get(raw, "remote", "server_address"),
+                        state=str(state_val),
+                        ip=self._fmt_vpn_field(_get(raw, "ip", "local_ip", "address")),
+                        remote=self._fmt_vpn_field(_get(raw, "remote", "server_address")),
                     )
                 )
         return items

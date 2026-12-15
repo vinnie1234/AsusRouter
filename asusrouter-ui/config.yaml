@@ -1,5 +1,5 @@
 name: "ASUS Router Studio"
-version: "1.6.0"
+version: "1.6.1"
 slug: "asusrouter_ui"
 description: "Moderne Ubiquiti-stijl interface, telemetry en beheer voor ASUSWRT & Asuswrt-Merlin (RT-AX88U)"
 url: "https://github.com/vinnie1234/AsusRouter"
