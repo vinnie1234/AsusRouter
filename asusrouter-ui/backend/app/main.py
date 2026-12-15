@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import load_config
+from .models import (
+    ActionResponse,
+    ClientBlockRequest,
+    FirmwareStatus,
+    LedActionRequest,
+    RouterSnapshot,
+    ServiceRestartRequest,
+    VpnActionRequest,
+    WlanActionRequest,
+    WolRequest,
+)
+from .router_service import RouterService
+
+
+config = load_config()
+router_service = RouterService(config)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await router_service.start()
+    try:
+        yield
+    finally:
+        await router_service.stop()
+
+
+app = FastAPI(
+    title="ASUS Router Studio",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/api/health")
+async def health() -> dict:
+    return {
+        "status": "ok",
+        "mode": "demo" if router_service.is_demo_mode else "live",
+        "model": config.router_model,
+    }
+
+
+@app.get("/api/snapshot", response_model=RouterSnapshot)
+async def get_snapshot(refresh: bool = Query(default=False)) -> RouterSnapshot:
+    if refresh:
+        return await router_service.refresh_once()
+    return await router_service.get_snapshot()
+
+
+@app.get("/api/firmware", response_model=FirmwareStatus)
+async def get_firmware() -> FirmwareStatus:
+    return await router_service.get_firmware_status(force=False)
+
+
+@app.post("/api/firmware/check", response_model=FirmwareStatus)
+async def check_firmware() -> FirmwareStatus:
+    return await router_service.get_firmware_status(force=True)
+
+
+@app.get("/api/logs")
+async def get_logs(lines: int = Query(default=120, ge=10, le=500)) -> dict:
+    try:
+        entries = await router_service.get_logs(lines=lines)
+        return {"lines": entries, "ssh_enabled": config.ssh_enabled or router_service.is_demo_mode}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/led", response_model=ActionResponse)
+async def action_led(payload: LedActionRequest) -> ActionResponse:
+    try:
+        return await router_service.set_led(payload.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/wlan", response_model=ActionResponse)
+async def action_wlan(payload: WlanActionRequest) -> ActionResponse:
+    try:
+        return await router_service.set_wlan(payload.id, payload.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/vpn", response_model=ActionResponse)
+async def action_vpn(payload: VpnActionRequest) -> ActionResponse:
+    try:
+        return await router_service.set_vpn(payload.id, payload.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/client-block", response_model=ActionResponse)
+async def action_client_block(payload: ClientBlockRequest) -> ActionResponse:
+    try:
+        return await router_service.set_client_block(payload.mac, payload.blocked)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/wol", response_model=ActionResponse)
+async def action_wol(payload: WolRequest) -> ActionResponse:
+    try:
+        return await router_service.wake_on_lan(payload.mac)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/service-restart", response_model=ActionResponse)
+async def action_service_restart(payload: ServiceRestartRequest) -> ActionResponse:
+    try:
+        return await router_service.restart_service(payload.service)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/reboot", response_model=ActionResponse)
+async def action_reboot() -> ActionResponse:
+    try:
+        return await router_service.reboot_router()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/demo/toggle", response_model=RouterSnapshot)
+async def toggle_demo_mode(enabled: bool | None = Query(default=None)) -> RouterSnapshot:
+    if enabled is None:
+        router_service.force_demo_override = not router_service.is_demo_mode
+    else:
+        router_service.force_demo_override = enabled
+    return await router_service.refresh_once()
+
+
+def _resolve_static_dir() -> Path | None:
+    candidates = [
+        Path(config.static_dir) if config.static_dir else None,
+        Path(__file__).resolve().parent.parent.parent / "frontend" / "dist",
+        Path("/app/static"),
+    ]
+    for path in candidates:
+        if path and path.exists() and (path / "index.html").exists():
+            return path
+    return None
+
+
+STATIC_ROOT = _resolve_static_dir()
+if STATIC_ROOT is not None:
+    assets_dir = STATIC_ROOT / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        target = STATIC_ROOT / full_path
+        if full_path and target.is_file():
+            return FileResponse(target)
+        return FileResponse(STATIC_ROOT / "index.html")

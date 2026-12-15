@@ -1,0 +1,370 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  ExternalLink,
+  Laptop,
+  Network,
+  RefreshCw,
+  Router,
+  Settings2,
+  Shield,
+  Wifi,
+} from 'lucide-react';
+import { api } from './api';
+import { Badge } from './components/UiPrimitives';
+import type { FirmwareStatus, RouterSnapshot } from './types';
+import { ClientsView } from './views/ClientsView';
+import { DashboardView } from './views/DashboardView';
+import { SystemView } from './views/SystemView';
+import { TopologyView } from './views/TopologyView';
+import { VpnView } from './views/VpnView';
+import { WifiView } from './views/WifiView';
+
+type TabId = 'dashboard' | 'topology' | 'clients' | 'wifi' | 'vpn' | 'system';
+
+const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
+  { id: 'dashboard', label: 'Overzicht', icon: Activity },
+  { id: 'topology', label: 'Topologie', icon: Network },
+  { id: 'clients', label: 'Apparaten', icon: Laptop },
+  { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
+  { id: 'vpn', label: 'VPN', icon: Shield },
+  { id: 'system', label: 'Systeem', icon: Settings2 },
+];
+
+export default function App() {
+  const [tab, setTab] = useState<TabId>('dashboard');
+  const [snapshot, setSnapshot] = useState<RouterSnapshot | null>(null);
+  const [firmware, setFirmware] = useState<FirmwareStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+
+  const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
+    setToast({ text, tone });
+    setTimeout(() => {
+      setToast((curr) => (curr?.text === text ? null : curr));
+    }, 3500);
+  }, []);
+
+  const fetchSnapshot = useCallback(async (forceRefresh = false) => {
+    try {
+      const data = await api.getSnapshot(forceRefresh);
+      setSnapshot(data);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Verbinding met backend mislukt');
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSnapshot(false);
+    api.getFirmware().then(setFirmware).catch(() => {});
+  }, [fetchSnapshot]);
+
+  useEffect(() => {
+    const ms = Math.max(2000, (snapshot?.connection.poll_interval_seconds ?? 5) * 1000);
+    const id = setInterval(() => fetchSnapshot(false), ms);
+    return () => clearInterval(id);
+  }, [fetchSnapshot, snapshot?.connection.poll_interval_seconds]);
+
+  const runAction = async (key: string, fn: () => Promise<{ message: string }>) => {
+    setBusyKey(key);
+    try {
+      const res = await fn();
+      showToast(res.message, 'ok');
+      await fetchSnapshot(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Actie mislukt', 'err');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCheckFirmware = async () => {
+    setBusyKey('firmware');
+    try {
+      const fw = await api.checkFirmware();
+      setFirmware(fw);
+      showToast(
+        fw.update_available
+          ? `Nieuwe Merlin release gevonden: ${fw.latest_version}`
+          : 'Firmware is up-to-date',
+        'ok'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update check mislukt', 'err');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  if (!snapshot) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#090C12] p-6 text-center">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
+          <Router className="h-7 w-7 animate-pulse" />
+        </div>
+        <h1 className="mt-4 text-lg font-semibold text-white">ASUS Router Studio</h1>
+        <p className="mt-1 text-xs text-slate-400">
+          {loadError ? `Fout: ${loadError}` : 'Verbinden met RT-AX88U controller...'}
+        </p>
+        {loadError && (
+          <button
+            type="button"
+            onClick={() => fetchSnapshot(true)}
+            className="mt-4 cursor-pointer rounded-xl bg-sky-500 px-4 py-2 text-xs font-medium text-white"
+          >
+            Opnieuw proberen
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#090C12] text-slate-100 pb-20 md:pb-0">
+      <div className="mx-auto flex min-h-screen max-w-[1600px]">
+        {/* Desktop Sidebar */}
+        <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-slate-800/80 bg-[#0C1018] p-4 md:flex">
+          <div>
+            <div className="flex items-center gap-3 px-2 py-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-500/20">
+                <Router className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold tracking-tight text-white">
+                  ASUS Studio
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {snapshot.system.model} · Merlin
+                </div>
+              </div>
+            </div>
+
+            <nav className="mt-6 space-y-1">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                      active
+                        ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100 border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4" />
+                      {item.label}
+                    </span>
+                    {item.id === 'clients' && (
+                      <span className="tabular-nums rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                        {snapshot.clients.filter((c) => c.online).length}
+                      </span>
+                    )}
+                    {item.id === 'system' && firmware?.update_available && (
+                      <span className="h-2 w-2 rounded-full bg-amber-400" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="space-y-3 border-t border-slate-800/80 pt-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Status</span>
+                <Badge tone={snapshot.connection.mode === 'live' ? 'emerald' : 'amber'}>
+                  {snapshot.connection.mode === 'live' ? 'LIVE' : 'DEMO'}
+                </Badge>
+              </div>
+              <div className="mt-1.5 tabular-nums text-[11px] text-slate-500">
+                Host: {snapshot.connection.router_host}
+              </div>
+            </div>
+
+            <a
+              href={snapshot.connection.web_ui_url}
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center justify-between rounded-xl border border-slate-800/80 px-3 py-2 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
+            >
+              <span>Originele ASUS WebGUI</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Top Bar */}
+          <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-800/80 bg-[#090C12]/90 px-4 py-3 backdrop-blur-md sm:px-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400 md:hidden">
+                <Router className="h-4 w-4" />
+              </div>
+              <div>
+                <h1 className="text-base font-semibold text-white">
+                  {NAV_ITEMS.find((n) => n.id === tab)?.label}
+                </h1>
+                <p className="hidden text-[11px] text-slate-500 sm:block">
+                  Laatst bijgewerkt:{' '}
+                  {new Date(snapshot.connection.last_updated).toLocaleTimeString('nl-NL')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {snapshot.connection.mode === 'demo' && (
+                <Badge tone="amber">Demo-modus</Badge>
+              )}
+              <button
+                type="button"
+                onClick={() => fetchSnapshot(true)}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/40"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Vernieuwen</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Banners */}
+          <div className="space-y-3 px-4 pt-4 sm:px-6">
+            {snapshot.connection.mode === 'demo' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                <span>
+                  <strong>Preview / Demo-modus:</strong>{' '}
+                  {snapshot.connection.demo_reason || 'Gesimuleerde RT-AX88U gegevens.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => api.toggleDemo(false).then(setSnapshot)}
+                  className="cursor-pointer rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 font-medium text-amber-100 hover:bg-amber-500/30"
+                >
+                  Probeer live verbinding
+                </button>
+              </div>
+            )}
+
+            {snapshot.connection.last_error && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
+                <span>
+                  <strong>Verbindingsfout met router ({snapshot.connection.router_host}):</strong>{' '}
+                  {snapshot.connection.last_error}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => api.toggleDemo(true).then(setSnapshot)}
+                  className="cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 font-medium"
+                >
+                  Terug naar Demo
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Active Page */}
+          <main className="flex-1 p-4 sm:p-6">
+            {tab === 'dashboard' && (
+              <DashboardView
+                snapshot={snapshot}
+                firmware={firmware}
+                busyKey={busyKey}
+                onToggleLed={(enabled) => runAction('led', () => api.setLed(enabled))}
+                onToggleWlan={(id, enabled) =>
+                  runAction(`wlan-${id}`, () => api.setWlan(id, enabled))
+                }
+                onToggleVpn={(id, enabled) =>
+                  runAction(`vpn-${id}`, () => api.setVpn(id, enabled))
+                }
+                onNavigate={(next) => setTab(next as TabId)}
+              />
+            )}
+            {tab === 'topology' && <TopologyView snapshot={snapshot} />}
+            {tab === 'clients' && (
+              <ClientsView
+                clients={snapshot.clients}
+                busyKey={busyKey}
+                onToggleBlock={(mac, blocked) =>
+                  runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
+                }
+                onWakeOnLan={(mac) =>
+                  runAction(`wol-${mac}`, () => api.wakeOnLan(mac))
+                }
+              />
+            )}
+            {tab === 'wifi' && (
+              <WifiView
+                wlans={snapshot.wlans}
+                busyKey={busyKey}
+                onToggleWlan={(id, enabled) =>
+                  runAction(`wlan-${id}`, () => api.setWlan(id, enabled))
+                }
+              />
+            )}
+            {tab === 'vpn' && (
+              <VpnView
+                snapshot={snapshot}
+                busyKey={busyKey}
+                onToggleVpn={(id, enabled) =>
+                  runAction(`vpn-${id}`, () => api.setVpn(id, enabled))
+                }
+              />
+            )}
+            {tab === 'system' && (
+              <SystemView
+                snapshot={snapshot}
+                firmware={firmware}
+                busyKey={busyKey}
+                onCheckFirmware={handleCheckFirmware}
+                onRestartService={(svc) =>
+                  runAction(`svc-${svc}`, () => api.restartService(svc))
+                }
+                onReboot={() => runAction('reboot', () => api.rebootRouter())}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="fixed right-0 bottom-0 left-0 z-30 flex items-center justify-around border-t border-slate-800 bg-[#0C1018]/95 px-1 py-2 backdrop-blur-md md:hidden">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl px-2.5 py-1 text-[10px] font-medium ${
+                active ? 'text-sky-400' : 'text-slate-500'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Action Toast */}
+      {toast && (
+        <div
+          className={`fixed right-4 bottom-20 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl md:bottom-5 ${
+            toast.tone === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+              : 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

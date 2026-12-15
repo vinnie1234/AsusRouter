@@ -1,0 +1,173 @@
+export interface TelemetryPoint {
+  timestamp: string;
+  rx_mbps: number;
+  tx_mbps: number;
+  cpu_percent: number;
+  ram_percent: number;
+  temp_cpu: number | null;
+  temp_2g: number | null;
+  temp_5g: number | null;
+  clients_online: number;
+}
+
+export interface WanInfo {
+  connected: boolean;
+  ip: string;
+  gateway: string;
+  dns: string[];
+  connection_type: string;
+  rx_mbps: number;
+  tx_mbps: number;
+  total_rx_gb: number;
+  total_tx_gb: number;
+  link_speed_mbps: number | null;
+  ddns_host: string | null;
+}
+
+export interface SystemMetrics {
+  model: string;
+  hostname: string;
+  firmware: string;
+  merlin_build: string;
+  uptime_seconds: number;
+  boot_time: string | null;
+  cpu_percent: number;
+  cpu_cores: number[];
+  ram_percent: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  temp_cpu: number | null;
+  temp_2g: number | null;
+  temp_5g: number | null;
+  led_enabled: boolean;
+  load_avg: number[];
+}
+
+export interface ClientDevice {
+  mac: string;
+  name: string;
+  ip: string;
+  connection_type: 'wired' | '2.4GHz' | '5GHz' | '6GHz' | 'unknown';
+  node_mac: string | null;
+  rssi: number | null;
+  tx_rate_mbps: number | null;
+  rx_rate_mbps: number | null;
+  rx_mbps: number;
+  tx_mbps: number;
+  online: boolean;
+  blocked: boolean;
+  vendor: string | null;
+  guest: boolean;
+}
+
+export interface WlanNetwork {
+  id: string;
+  band: '2.4GHz' | '5GHz' | '6GHz';
+  slot: number;
+  ssid: string;
+  enabled: boolean;
+  is_guest: boolean;
+  hidden: boolean;
+  auth_mode: string;
+  password: string | null;
+  clients_count: number;
+  channel: number | null;
+  bandwidth: string | null;
+}
+
+export interface VpnItem {
+  id: string;
+  unit: number;
+  kind: 'openvpn_client' | 'openvpn_server' | 'wireguard_client' | 'wireguard_server';
+  name: string;
+  enabled: boolean;
+  state: string;
+  ip: string | null;
+  remote: string | null;
+  rx_mbps: number;
+  tx_mbps: number;
+  description: string | null;
+}
+
+export interface MeshNode {
+  mac: string;
+  name: string;
+  model: string;
+  ip: string;
+  firmware: string;
+  is_main: boolean;
+  online: boolean;
+  backhaul_type: string;
+  rssi: number | null;
+  clients_count: number;
+}
+
+export interface PortForwardRule {
+  name: string;
+  protocol: string;
+  external_port: string;
+  internal_ip: string;
+  internal_port: string;
+  enabled: boolean;
+}
+
+export interface VpnDirectorRule {
+  enabled: boolean;
+  description: string;
+  local_ip: string;
+  remote_ip: string;
+  iface: string;
+}
+
+export interface FirmwareStatus {
+  model: string;
+  current_version: string;
+  is_merlin: boolean;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  download_url: string;
+  release_notes: string | null;
+  web_upgrade_url: string;
+  checked_at: string | null;
+  source: string;
+  error: string | null;
+}
+
+export interface SshStatus {
+  enabled: boolean;
+  connected: boolean;
+  entware_installed: boolean;
+  host_fingerprint: string | null;
+  error: string | null;
+  vpn_director_rules: VpnDirectorRule[];
+}
+
+export interface ConnectionInfo {
+  mode: 'live' | 'demo';
+  demo_reason: string | null;
+  connected: boolean;
+  last_updated: string;
+  poll_interval_seconds: number;
+  router_host: string;
+  web_ui_url: string;
+  last_error: string | null;
+}
+
+export interface RouterSnapshot {
+  connection: ConnectionInfo;
+  system: SystemMetrics;
+  wan: WanInfo;
+  telemetry: TelemetryPoint[];
+  clients: ClientDevice[];
+  wlans: WlanNetwork[];
+  vpns: VpnItem[];
+  mesh_nodes: MeshNode[];
+  port_forwards: PortForwardRule[];
+  ssh: SshStatus;
+}
+
+export interface ActionResponse {
+  ok: boolean;
+  message: string;
+}

@@ -1,0 +1,40 @@
+configuration:
+  router_host:
+    name: Router IP / Hostname
+    description: Lokaal IP-adres of hostnaam van je ASUS-router (meestal 192.168.1.1).
+  router_username:
+    name: Router Gebruikersnaam
+    description: Beheerdersnaam van je ASUS Web UI.
+  router_password:
+    name: Router Wachtwoord
+    description: Wachtwoord van je ASUS Web UI.
+  router_model:
+    name: Router Model
+    description: Kies je router-model voor de juiste Asuswrt-Merlin firmware update-check.
+  use_ssl:
+    name: HTTPS (SSL) gebruiken
+    description: Verbind via HTTPS met je router (aanbevolen als dit aanstaat bij Beheer -> Systeem).
+  router_port:
+    name: Router Web-poort
+    description: Web-poort (meestal 8443 voor HTTPS, 80 voor HTTP, of 0 voor automatisch).
+  poll_interval_seconds:
+    name: Verversingsinterval (seconden)
+    description: Hoe vaak live verkeer, CPU, RAM en apparaten worden bijgewerkt.
+  demo_mode:
+    name: Demo-modus
+    description: Toon realistische RT-AX88U Merlin testdata zonder echte routerverbinding.
+  ssh_enabled:
+    name: LAN-only SSH inschakelen (Optioneel)
+    description: Geeft toegang tot Merlin systeemlogs, VPN Director-regels, extra sensoren en Wake-on-LAN. Zet SSH op je router altijd op "Alleen LAN"!
+  ssh_port:
+    name: SSH Poort
+    description: De SSH-poort op je router (standaard 22).
+  ssh_username:
+    name: SSH Gebruikersnaam
+    description: SSH-gebruikersnaam (meestal gelijk aan je Router Gebruikersnaam).
+  ssh_password:
+    name: SSH Wachtwoord (Optioneel)
+    description: Alleen nodig als je geen SSH private key gebruikt.
+  ssh_private_key:
+    name: SSH Private Key (Aanbevolen)
+    description: Plak je OpenSSH private key (bijv. Ed25519) voor veilige authenticatie zonder wachtwoord.

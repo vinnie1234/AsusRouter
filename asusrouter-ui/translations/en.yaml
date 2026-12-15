@@ -1,0 +1,40 @@
+configuration:
+  router_host:
+    name: Router IP / Hostname
+    description: Local IP address or hostname of your ASUS router (usually 192.168.1.1).
+  router_username:
+    name: Router Username
+    description: Administrator username for the ASUS Web UI.
+  router_password:
+    name: Router Password
+    description: Administrator password for the ASUS Web UI.
+  router_model:
+    name: Router Model
+    description: Select your ASUS model for accurate Asuswrt-Merlin firmware update checks.
+  use_ssl:
+    name: Use HTTPS (SSL)
+    description: Connect to the router over HTTPS (recommended if enabled in Administration -> System).
+  router_port:
+    name: Router Web Port
+    description: Web UI port (8443 for HTTPS, 80 for HTTP, or 0 for automatic default).
+  poll_interval_seconds:
+    name: Telemetry Poll Interval (seconds)
+    description: How often live traffic, CPU, RAM and client stats are refreshed.
+  demo_mode:
+    name: Demo Mode
+    description: Run with realistic simulated RT-AX88U Merlin data without connecting to a physical router.
+  ssh_enabled:
+    name: Enable LAN-only SSH (Optional)
+    description: Enables Merlin syslog, VPN Director status, extra hardware stats and Wake-on-LAN via SSH. Set SSH to "LAN only" on your router!
+  ssh_port:
+    name: SSH Port
+    description: SSH port configured on your router (default 22).
+  ssh_username:
+    name: SSH Username
+    description: SSH username (usually identical to Router Username).
+  ssh_password:
+    name: SSH Password (Optional)
+    description: Only needed if you do not use an SSH private key.
+  ssh_private_key:
+    name: SSH Private Key (Recommended)
+    description: Paste your OpenSSH private key (e.g. Ed25519) for passwordless LAN-only SSH authentication.
