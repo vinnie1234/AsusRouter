@@ -10,6 +10,9 @@ export interface TelemetryPoint {
   clients_online: number;
   latency_ms?: number | null;
   gateway_ms?: number | null;
+  google_ms?: number | null;
+  microsoft_ms?: number | null;
+  healthy?: boolean;
 }
 
 export interface WanInfo {
@@ -26,7 +29,42 @@ export interface WanInfo {
   ddns_host: string | null;
   latency_ms?: number | null;
   gateway_ms?: number | null;
+  google_ms?: number | null;
+  microsoft_ms?: number | null;
   packet_loss_pct?: number;
+}
+
+export interface TrafficAppEntry {
+  name: string;
+  category: string;
+  bytes_down: number;
+  bytes_up: number;
+  total_bytes: number;
+  sessions: number;
+}
+
+export interface TrafficOverview {
+  source: 'bwdpi' | 'conntrack' | 'demo';
+  total_down_bytes: number;
+  total_up_bytes: number;
+  apps: TrafficAppEntry[];
+}
+
+export interface WifiTechBucket {
+  standard: string;
+  band: string;
+  clients_count: number;
+  avg_rssi: number | null;
+  experience: 'Excellent' | 'Good' | 'Fair' | 'Poor';
+  activity_pct: number;
+}
+
+export interface SpeedTestResult {
+  timestamp: string;
+  download_mbps: number;
+  upload_mbps: number;
+  latency_ms: number | null;
+  server: string;
 }
 
 export interface SwitchPortInfo {
@@ -343,6 +381,9 @@ export interface RouterSnapshot {
   kernel: KernelStats;
   addons_usb: AddonsUsbInfo;
   aiprotection: AiProtectionInfo;
+  traffic: TrafficOverview;
+  wifi_tech: WifiTechBucket[];
+  last_speedtest: SpeedTestResult | null;
   ssh: SshStatus;
   settings: RouterSettingsBundle;
 }

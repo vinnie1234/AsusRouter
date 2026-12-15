@@ -9,6 +9,7 @@ import socket
 from typing import Any, Optional
 
 import aiohttp
+import httpx
 
 from .config import AppConfig
 from .demo_data import DemoRouterSimulator
@@ -36,13 +37,16 @@ from .models import (
     RouterSettingsBundle,
     RouterSnapshot,
     SecurityUpdateRequest,
+    SpeedTestResult,
     SshStatus,
     SwitchPortInfo,
     SystemConfigUpdateRequest,
     SystemMetrics,
     TelemetryPoint,
+    TrafficOverview,
     VpnItem,
     WanInfo,
+    WifiTechBucket,
     WlanEditRequest,
     WlanNetwork,
 )
@@ -138,7 +142,7 @@ class RouterService:
         self._lock = asyncio.Lock()
         self._fetch_sem = asyncio.Semaphore(3)
 
-        self._history: list[TelemetryPoint] = []
+        self._history: list[TelemetryPoint] = self.history.get_recent_wan_history(180)
         self._latency_samples: list[bool] = []
         self._latest_snapshot: Optional[RouterSnapshot] = None
         self._last_error: Optional[str] = None
@@ -312,14 +316,16 @@ class RouterService:
         now = datetime.now(timezone.utc)
         mono_now = asyncio.get_running_loop().time()
 
-        # Fast live telemetry + latency probe on every tick
-        cpu_data, ram_data, temp_data, net_data, wan_data, wan_ms, gw_ms = await asyncio.gather(
+        # Fast live telemetry + multi-provider latency probe on every tick
+        cpu_data, ram_data, temp_data, net_data, wan_data, wan_ms, google_ms, ms_ms, gw_ms = await asyncio.gather(
             self._fetch_domain(router, "CPU"),
             self._fetch_domain(router, "RAM"),
             self._fetch_domain(router, "TEMPERATURE"),
             self._fetch_domain(router, "NETWORK", "TRAFFIC"),
             self._fetch_domain(router, "WAN"),
             self._probe_tcp_ms("1.1.1.1", 443),
+            self._probe_tcp_ms("8.8.8.8", 443),
+            self._probe_tcp_ms("13.107.42.14", 443),
             self._probe_tcp_ms(self.config.router_host, self.config.effective_port or 8443),
         )
         self._latency_samples.append(wan_ms is not None)
@@ -433,6 +439,8 @@ class RouterService:
         wan_info = self._extract_wan_info(wan_data, net_data)
         wan_info.latency_ms = wan_ms
         wan_info.gateway_ms = gw_ms
+        wan_info.google_ms = google_ms
+        wan_info.microsoft_ms = ms_ms
         wan_info.packet_loss_pct = loss_pct
 
         # Identity / Firmware / Uptime
@@ -455,7 +463,11 @@ class RouterService:
 
         led_enabled = bool(_get(led_data, "state", "led", default=led_data if isinstance(led_data, bool) else True))
 
-        clients = self._extract_clients(clients_data, ssh_extras.get("mac_names", {}))
+        clients = self._extract_clients(
+            clients_data,
+            ssh_extras.get("mac_names", {}),
+            ssh_extras.get("wifi_standards", {}),
+        )
         self.history.record_clients_snapshot(clients, mono_now)
         if self.config.ssh_enabled and (mono_now - self._last_conntrack_sample) >= 30.0:
             self._last_conntrack_sample = mono_now
@@ -469,6 +481,11 @@ class RouterService:
         kernel_stats: KernelStats = ssh_extras.get("kernel") or KernelStats()
         addons_usb: AddonsUsbInfo = ssh_extras.get("addons_usb") or AddonsUsbInfo()
         aiprotection: AiProtectionInfo = ssh_extras.get("aiprotection") or AiProtectionInfo(enabled=False)
+        traffic_overview: TrafficOverview = (
+            ssh_extras.get("bwdpi_traffic") or self.history.get_conntrack_traffic_overview()
+        )
+        wifi_tech = self._build_wifi_tech(clients)
+        last_speedtest = self.history.get_last_speedtest()
 
         port_forwards = ssh_extras.get("port_forwards") or self._extract_port_forwards(pf_data)
         settings_bundle: RouterSettingsBundle = ssh_extras.get("settings") or RouterSettingsBundle(
@@ -499,7 +516,11 @@ class RouterService:
             clients_online=sum(1 for c in clients if c.online),
             latency_ms=wan_ms,
             gateway_ms=gw_ms,
+            google_ms=google_ms,
+            microsoft_ms=ms_ms,
+            healthy=(wan_info.connected and (wan_ms is not None or google_ms is not None)),
         )
+        self.history.record_wan_sample(point, mono_now)
         self._history.append(point)
         if len(self._history) > 180:
             self._history = self._history[-180:]
@@ -543,6 +564,9 @@ class RouterService:
             kernel=kernel_stats,
             addons_usb=addons_usb,
             aiprotection=aiprotection,
+            traffic=traffic_overview,
+            wifi_tech=wifi_tech,
+            last_speedtest=last_speedtest,
             ssh=ssh_status,
             settings=settings_bundle,
         )
@@ -611,7 +635,10 @@ class RouterService:
         )
 
     def _extract_clients(
-        self, clients_data: Any, mac_names: dict[str, str] | None = None
+        self,
+        clients_data: Any,
+        mac_names: dict[str, str] | None = None,
+        wifi_standards: dict[str, str] | None = None,
     ) -> list[ClientDevice]:
         items: list[ClientDevice] = []
         if not isinstance(clients_data, dict):
@@ -747,6 +774,7 @@ class RouterService:
                     internet_mode=internet_mode,
                     vendor=final_vendor,
                     guest=bool(_get(conn_info, "guest", default=False)),
+                    wifi_standard=(wifi_standards.get(mac_up) if wifi_standards else None),
                 )
             )
         items.sort(key=lambda c: (not c.online, c.name.lower()))
@@ -861,6 +889,95 @@ class RouterService:
                 )
             )
         return nodes
+
+    @staticmethod
+    def _build_wifi_tech(clients: list[ClientDevice]) -> list[WifiTechBucket]:
+        wifi_clients = [c for c in clients if c.online and c.connection_type in ("2.4GHz", "5GHz", "6GHz")]
+        if not wifi_clients:
+            return []
+
+        groups: dict[tuple[str, str], list[ClientDevice]] = {}
+        for c in wifi_clients:
+            std = c.wifi_standard
+            if not std:
+                speed = c.tx_rate_mbps or c.rx_mbps or 0
+                if c.connection_type == "5GHz":
+                    std = "WiFi 6" if speed > 867 else "WiFi 5"
+                else:
+                    std = "WiFi 6" if speed > 300 else "WiFi 4"
+            groups.setdefault((std, c.connection_type), []).append(c)
+
+        total_wifi = len(wifi_clients)
+        buckets: list[WifiTechBucket] = []
+        for (std, band), members in groups.items():
+            rssis = [m.rssi for m in members if m.rssi is not None]
+            avg_rssi = round(sum(rssis) / len(rssis)) if rssis else None
+            if avg_rssi is None or avg_rssi >= -58:
+                exp = "Excellent"
+            elif avg_rssi >= -68:
+                exp = "Good"
+            elif avg_rssi >= -76:
+                exp = "Fair"
+            else:
+                exp = "Poor"
+            buckets.append(
+                WifiTechBucket(
+                    standard=std,
+                    band=band,
+                    clients_count=len(members),
+                    avg_rssi=avg_rssi,
+                    experience=exp,  # type: ignore[arg-type]
+                    activity_pct=round((len(members) / total_wifi) * 100.0, 1),
+                )
+            )
+        buckets.sort(key=lambda b: b.clients_count, reverse=True)
+        return buckets
+
+    async def run_speedtest(self) -> SpeedTestResult:
+        now = datetime.now(timezone.utc)
+        if self.is_demo_mode:
+            res = SpeedTestResult(
+                timestamp=now.isoformat(),
+                download_mbps=924.8,
+                upload_mbps=891.2,
+                latency_ms=7.1,
+                server="Cloudflare",
+            )
+            self.history.record_speedtest(res)
+            await self.refresh_once()
+            return res
+
+        latency_ms = await self._probe_tcp_ms("speed.cloudflare.com", 443, timeout=3.0)
+        loop = asyncio.get_running_loop()
+        dl_bytes = 15_000_000
+        ul_bytes = 4_000_000
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            t0 = loop.time()
+            async with client.stream("GET", f"https://speed.cloudflare.com/__down?bytes={dl_bytes}") as resp:
+                resp.raise_for_status()
+                received = 0
+                async for chunk in resp.aiter_bytes():
+                    received += len(chunk)
+            dl_elapsed = max(0.05, loop.time() - t0)
+            dl_mbps = round((received * 8) / dl_elapsed / 1_000_000, 1)
+
+            t1 = loop.time()
+            payload = b"0" * ul_bytes
+            up_resp = await client.post("https://speed.cloudflare.com/__up", content=payload)
+            up_resp.raise_for_status()
+            ul_elapsed = max(0.05, loop.time() - t1)
+            ul_mbps = round((ul_bytes * 8) / ul_elapsed / 1_000_000, 1)
+
+        res = SpeedTestResult(
+            timestamp=now.isoformat(),
+            download_mbps=dl_mbps,
+            upload_mbps=ul_mbps,
+            latency_ms=latency_ms,
+            server="Cloudflare",
+        )
+        self.history.record_speedtest(res)
+        await self.refresh_once()
+        return res
 
     def _extract_ports(
         self, ports_data: Any, ssh_ports: list[SwitchPortInfo] | None

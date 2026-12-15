@@ -17,15 +17,19 @@ from .models import (
     RouterSettingsBundle,
     RouterSnapshot,
     SecuritySettings,
+    SpeedTestResult,
     SshStatus,
     StorageVolume,
     SwitchPortInfo,
     SystemConfigSettings,
     SystemMetrics,
     TelemetryPoint,
+    TrafficAppEntry,
+    TrafficOverview,
     VpnDirectorRule,
     VpnItem,
     WanInfo,
+    WifiTechBucket,
     WlanNetwork,
 )
 
@@ -244,6 +248,9 @@ class DemoRouterSimulator:
                     clients_online=len(self.clients),
                     latency_ms=round(8.2 + random.uniform(-1.2, 3.5), 1),
                     gateway_ms=round(0.9 + random.uniform(-0.2, 0.6), 1),
+                    google_ms=round(11.4 + random.uniform(-1.5, 3.0), 1),
+                    microsoft_ms=round(15.2 + random.uniform(-2.0, 4.0), 1),
+                    healthy=True,
                 )
             )
 
@@ -266,6 +273,8 @@ class DemoRouterSimulator:
         temp_5g = round(54.6 + random.uniform(-0.4, 0.6), 1)
         latency = round(8.5 + random.uniform(-1.1, 2.8), 1)
         gw_ms = round(0.9 + random.uniform(-0.2, 0.4), 1)
+        google_ms = round(11.2 + random.uniform(-1.4, 2.5), 1)
+        ms_ms = round(14.8 + random.uniform(-1.8, 3.2), 1)
 
         online_count = sum(1 for c in self.clients if c.online and not c.blocked)
         point = TelemetryPoint(
@@ -280,6 +289,9 @@ class DemoRouterSimulator:
             clients_online=online_count,
             latency_ms=latency,
             gateway_ms=gw_ms,
+            google_ms=google_ms,
+            microsoft_ms=ms_ms,
+            healthy=True,
         )
         self.history.append(point)
         if len(self.history) > 180:
@@ -328,6 +340,8 @@ class DemoRouterSimulator:
                 ddns_host=self.settings.security.ddns_hostname,
                 latency_ms=latency,
                 gateway_ms=gw_ms,
+                google_ms=google_ms,
+                microsoft_ms=ms_ms,
                 packet_loss_pct=0.0,
             ),
             telemetry=list(self.history),
@@ -396,6 +410,30 @@ class DemoRouterSimulator:
                 usb_devices=["SanDisk Extreme USB 3.2"],
             ),
             aiprotection=AiProtectionInfo(enabled=False),
+            traffic=TrafficOverview(
+                source="demo",
+                total_down_bytes=58_400_000_000,
+                total_up_bytes=4_900_000_000,
+                apps=[
+                    TrafficAppEntry(name="Google / YouTube", category="HTTPS", bytes_down=24_200_000_000, bytes_up=920_000_000, total_bytes=25_120_000_000, sessions=42),
+                    TrafficAppEntry(name="Cloudflare", category="QUIC / HTTP3", bytes_down=16_500_000_000, bytes_up=1_120_000_000, total_bytes=17_620_000_000, sessions=38),
+                    TrafficAppEntry(name="Netflix", category="Streaming", bytes_down=11_400_000_000, bytes_up=310_000_000, total_bytes=11_710_000_000, sessions=9),
+                    TrafficAppEntry(name="Microsoft", category="HTTPS", bytes_down=4_100_000_000, bytes_up=1_450_000_000, total_bytes=5_550_000_000, sessions=17),
+                    TrafficAppEntry(name="Apple", category="HTTPS", bytes_down=2_200_000_000, bytes_up=1_100_000_000, total_bytes=3_300_000_000, sessions=14),
+                ],
+            ),
+            wifi_tech=[
+                WifiTechBucket(standard="WiFi 6", band="5 GHz", clients_count=4, avg_rssi=-51, experience="Excellent", activity_pct=62),
+                WifiTechBucket(standard="WiFi 5", band="5 GHz", clients_count=2, avg_rssi=-60, experience="Good", activity_pct=24),
+                WifiTechBucket(standard="WiFi 4", band="2.4 GHz", clients_count=2, avg_rssi=-64, experience="Good", activity_pct=14),
+            ],
+            last_speedtest=SpeedTestResult(
+                timestamp=(now - timedelta(hours=2)).isoformat(),
+                download_mbps=912.4,
+                upload_mbps=884.7,
+                latency_ms=6.8,
+                server="Cloudflare",
+            ),
             ssh=SshStatus(
                 enabled=ssh_enabled,
                 connected=ssh_enabled,

@@ -16,6 +16,9 @@ class TelemetryPoint(BaseModel):
     clients_online: int = 0
     latency_ms: float | None = None
     gateway_ms: float | None = None
+    google_ms: float | None = None
+    microsoft_ms: float | None = None
+    healthy: bool = True
 
 
 class WanInfo(BaseModel):
@@ -32,7 +35,42 @@ class WanInfo(BaseModel):
     ddns_host: str | None = None
     latency_ms: float | None = None
     gateway_ms: float | None = None
+    google_ms: float | None = None
+    microsoft_ms: float | None = None
     packet_loss_pct: float = 0.0
+
+
+class TrafficAppEntry(BaseModel):
+    name: str
+    category: str = "Network"
+    bytes_down: int = 0
+    bytes_up: int = 0
+    total_bytes: int = 0
+    sessions: int = 0
+
+
+class TrafficOverview(BaseModel):
+    source: Literal["bwdpi", "conntrack", "demo"] = "conntrack"
+    total_down_bytes: int = 0
+    total_up_bytes: int = 0
+    apps: list[TrafficAppEntry] = Field(default_factory=list)
+
+
+class WifiTechBucket(BaseModel):
+    standard: str
+    band: str
+    clients_count: int = 0
+    avg_rssi: int | None = None
+    experience: Literal["Excellent", "Good", "Fair", "Poor"] = "Good"
+    activity_pct: float = 0.0
+
+
+class SpeedTestResult(BaseModel):
+    timestamp: str
+    download_mbps: float
+    upload_mbps: float
+    latency_ms: float | None = None
+    server: str = "Cloudflare"
 
 
 class SwitchPortInfo(BaseModel):
@@ -118,6 +156,7 @@ class ClientDevice(BaseModel):
     internet_mode: str = "allow"
     vendor: str | None = None
     guest: bool = False
+    wifi_standard: str | None = None
 
 
 class ClientConnectionEntry(BaseModel):
@@ -347,6 +386,9 @@ class RouterSnapshot(BaseModel):
     kernel: KernelStats = Field(default_factory=KernelStats)
     addons_usb: AddonsUsbInfo = Field(default_factory=AddonsUsbInfo)
     aiprotection: AiProtectionInfo = Field(default_factory=AiProtectionInfo)
+    traffic: TrafficOverview = Field(default_factory=TrafficOverview)
+    wifi_tech: list[WifiTechBucket] = Field(default_factory=list)
+    last_speedtest: SpeedTestResult | None = None
     ssh: SshStatus = Field(default_factory=SshStatus)
     settings: RouterSettingsBundle = Field(default_factory=RouterSettingsBundle)
 

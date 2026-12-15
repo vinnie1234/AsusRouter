@@ -22,6 +22,7 @@ from .models import (
     RouterSnapshot,
     SecurityUpdateRequest,
     ServiceRestartRequest,
+    SpeedTestResult,
     StaticLeaseDeleteRequest,
     StaticLeaseRequest,
     SystemConfigUpdateRequest,
@@ -135,6 +136,14 @@ async def get_firmware() -> FirmwareStatus:
 @app.post("/api/firmware/check", response_model=FirmwareStatus)
 async def check_firmware() -> FirmwareStatus:
     return await router_service.get_firmware_status(force=True)
+
+
+@app.post("/api/speedtest/run", response_model=SpeedTestResult)
+async def run_speedtest() -> SpeedTestResult:
+    try:
+        return await router_service.run_speedtest()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/logs")

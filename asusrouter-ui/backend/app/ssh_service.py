@@ -44,6 +44,8 @@ from .models import (
     SwitchPortInfo,
     SystemConfigSettings,
     SystemConfigUpdateRequest,
+    TrafficAppEntry,
+    TrafficOverview,
     VpnDirectorRule,
 )
 
@@ -245,6 +247,18 @@ class SshService:
             "echo '===OPKG_COUNT==='; /opt/bin/opkg list-installed 2>/dev/null | wc -l || echo 0; "
             "echo '===OPKG==='; /opt/bin/opkg list-installed 2>/dev/null | head -n 25 || true; "
             "echo '===USB==='; cat /sys/bus/usb/devices/*/product 2>/dev/null || true; "
+            "echo '===WIFITECH==='; "
+            "for i in eth6 eth7; do "
+            "for m in $(wl -i $i assoclist 2>/dev/null | awk '{print $2}'); do "
+            "info=$(wl -i $i sta_info $m 2>/dev/null); "
+            "g='WiFi 4'; echo \"$info\" | grep -q 'HE' && g='WiFi 6'; "
+            "[ \"$g\" = 'WiFi 4' ] && echo \"$info\" | grep -q 'VHT' && g='WiFi 5'; "
+            "echo \"$i|$m|$g\"; done; done; "
+            "echo '===BWDPI==='; "
+            "if [ -f /jffs/.sys/TrafficAnalyzer/TrafficAnalyzer.db ] && command -v sqlite3 >/dev/null 2>&1; then "
+            "sqlite3 -separator '|' /jffs/.sys/TrafficAnalyzer/TrafficAnalyzer.db "
+            "\"SELECT app_name, cat_name, SUM(rx), SUM(tx), COUNT(*) FROM traffic GROUP BY app_name ORDER BY (SUM(rx)+SUM(tx)) DESC LIMIT 12;\" 2>/dev/null || true; "
+            "fi; "
             "echo '===NVRAM==='; "
             "for k in dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
             "dhcp_dns1_x dhcp_dns2_x wan_dnsenable_x wan_dns1_x wan_dns2_x dnspriv_enable "
@@ -347,6 +361,8 @@ class SshService:
             qos_enabled=nvram.get("qos_enable") == "1",
             eula_accepted=nvram.get("TM_EULA") == "1",
         )
+        wifi_standards = self._parse_wifi_tech(sections.get("WIFITECH", []))
+        bwdpi_traffic = self._parse_bwdpi(sections.get("BWDPI", []))
         return {
             "entware": entware,
             "extendno": extendno,
@@ -360,8 +376,55 @@ class SshService:
             "ssh_ports": ssh_ports,
             "addons_usb": addons_usb,
             "aiprotection": aiprotection,
+            "wifi_standards": wifi_standards,
+            "bwdpi_traffic": bwdpi_traffic,
             **temps,
         }
+
+    @staticmethod
+    def _parse_wifi_tech(lines: list[str]) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        for line in lines:
+            parts = line.split("|")
+            if len(parts) == 3:
+                _, mac, gen = parts
+                mapping[mac.strip().upper()] = gen.strip()
+        return mapping
+
+    @staticmethod
+    def _parse_bwdpi(lines: list[str]) -> TrafficOverview | None:
+        apps: list[TrafficAppEntry] = []
+        tot_down = 0
+        tot_up = 0
+        for line in lines:
+            parts = line.split("|")
+            if len(parts) >= 4:
+                try:
+                    down_b = int(parts[2] or 0)
+                    up_b = int(parts[3] or 0)
+                    sessions = int(parts[4]) if len(parts) >= 5 and parts[4].isdigit() else 1
+                except ValueError:
+                    continue
+                tot_down += down_b
+                tot_up += up_b
+                apps.append(
+                    TrafficAppEntry(
+                        name=parts[0] or "Unknown",
+                        category=parts[1] or "Network",
+                        bytes_down=down_b,
+                        bytes_up=up_b,
+                        total_bytes=down_b + up_b,
+                        sessions=sessions,
+                    )
+                )
+        if not apps:
+            return None
+        return TrafficOverview(
+            source="bwdpi",
+            total_down_bytes=tot_down,
+            total_up_bytes=tot_up,
+            apps=apps,
+        )
 
     @staticmethod
     def _parse_kernel(lines: list[str], nv: dict[str, str]) -> tuple[list[float], KernelStats]:

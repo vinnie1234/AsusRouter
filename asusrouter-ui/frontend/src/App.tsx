@@ -337,6 +337,14 @@ export default function App() {
                 onToggleVpn={(id, enabled) =>
                   runAction(`vpn-${id}`, () => api.setVpn(id, enabled))
                 }
+                onRunSpeedtest={() =>
+                  runAction('speedtest', async () => {
+                    const res = await api.runSpeedtest();
+                    return {
+                      message: `Speedtest voltooid: ↓ ${res.download_mbps} Mbps · ↑ ${res.upload_mbps} Mbps`,
+                    };
+                  })
+                }
                 onNavigate={(next) => setTab(next as TabId)}
                 onSelectClient={(mac) => setSelectedClientMac(mac)}
               />

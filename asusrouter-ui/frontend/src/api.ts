@@ -1,4 +1,4 @@
-import type { ActionResponse, ClientLiveDetail, FirmwareStatus, RouterSnapshot } from './types';
+import type { ActionResponse, ClientLiveDetail, FirmwareStatus, RouterSnapshot, SpeedTestResult } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`./api/${path}`, {
@@ -95,6 +95,7 @@ export const api = {
   getDiagnostics: () => request<Record<string, unknown>>('diagnostics'),
   getFirmware: () => request<FirmwareStatus>('firmware'),
   checkFirmware: () => request<FirmwareStatus>('firmware/check', { method: 'POST' }),
+  runSpeedtest: () => request<SpeedTestResult>('speedtest/run', { method: 'POST' }),
 
   getLogs: (lines = 120) =>
     request<{ lines: string[]; ssh_enabled: boolean }>(`logs?lines=${lines}`),
