@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Cable,
@@ -13,7 +13,7 @@ import {
 import { Badge, Card, SignalBars } from '../components/UiPrimitives';
 import type { ClientDevice } from '../types';
 
-type FilterType = 'all' | 'online' | 'wired' | '5GHz' | '2.4GHz' | 'guest' | 'blocked';
+export type ClientFilterType = 'all' | 'online' | 'wired' | '5GHz' | '2.4GHz' | 'guest' | 'blocked';
 
 function DeviceIcon({ client }: { client: ClientDevice }) {
   const lower = `${client.name} ${client.vendor ?? ''}`.toLowerCase();
@@ -31,19 +31,25 @@ function DeviceIcon({ client }: { client: ClientDevice }) {
 
 export function ClientsView({
   clients,
+  initialFilter = 'online',
   busyKey,
   onToggleBlock,
   onWakeOnLan,
   onSelectClient,
 }: {
   clients: ClientDevice[];
+  initialFilter?: ClientFilterType;
   busyKey: string | null;
   onToggleBlock: (mac: string, blocked: boolean) => void;
   onWakeOnLan: (mac: string) => void;
   onSelectClient: (mac: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterType>('online');
+  const [filter, setFilter] = useState<ClientFilterType>(initialFilter);
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -65,7 +71,7 @@ export function ClientsView({
     });
   }, [clients, query, filter]);
 
-  const filters: { id: FilterType; label: string }[] = [
+  const filters: { id: ClientFilterType; label: string }[] = [
     { id: 'online', label: `Online (${clients.filter((c) => c.online).length})` },
     { id: 'all', label: `Alles (${clients.length})` },
     { id: 'wired', label: 'Bekabeld' },

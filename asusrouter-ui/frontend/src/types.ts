@@ -150,6 +150,7 @@ export interface ClientDevice {
   internet_mode: string;
   vendor: string | null;
   guest: boolean;
+  wifi_standard?: string | null;
 }
 
 export interface ClientConnectionEntry {

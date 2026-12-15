@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   ExternalLink,
   Laptop,
   Network,
@@ -15,18 +16,20 @@ import { api } from './api';
 import { ClientDetailDrawer } from './components/ClientDetailDrawer';
 import { Badge } from './components/UiPrimitives';
 import type { FirmwareStatus, RouterSnapshot } from './types';
-import { ClientsView } from './views/ClientsView';
+import { ClientsView, type ClientFilterType } from './views/ClientsView';
 import { DashboardView } from './views/DashboardView';
 import { NetworkSettingsView } from './views/NetworkSettingsView';
 import { SystemView } from './views/SystemView';
 import { TopologyView } from './views/TopologyView';
+import { TrafficView } from './views/TrafficView';
 import { VpnView } from './views/VpnView';
 import { WifiView } from './views/WifiView';
 
-type TabId = 'dashboard' | 'topology' | 'clients' | 'wifi' | 'network' | 'vpn' | 'system';
+type TabId = 'dashboard' | 'traffic' | 'topology' | 'clients' | 'wifi' | 'network' | 'vpn' | 'system';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'dashboard', label: 'Overzicht', icon: Activity },
+  { id: 'traffic', label: 'Verkeer', icon: BarChart3 },
   { id: 'topology', label: 'Topologie', icon: Network },
   { id: 'clients', label: 'Apparaten', icon: Laptop },
   { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
@@ -37,6 +40,7 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('dashboard');
+  const [clientFilter, setClientFilter] = useState<ClientFilterType>('online');
   const [snapshot, setSnapshot] = useState<RouterSnapshot | null>(null);
   const [firmware, setFirmware] = useState<FirmwareStatus | null>(null);
   const [streamState, setStreamState] = useState<'ws' | 'sse' | 'reconnecting'>('reconnecting');
@@ -346,6 +350,25 @@ export default function App() {
                   })
                 }
                 onNavigate={(next) => setTab(next as TabId)}
+                onNavigateClients={(filter) => {
+                  setClientFilter(filter);
+                  setTab('clients');
+                }}
+                onSelectClient={(mac) => setSelectedClientMac(mac)}
+              />
+            )}
+            {tab === 'traffic' && (
+              <TrafficView
+                snapshot={snapshot}
+                busyKey={busyKey}
+                onRunSpeedtest={() =>
+                  runAction('speedtest', async () => {
+                    const res = await api.runSpeedtest();
+                    return {
+                      message: `Speedtest voltooid: ↓ ${res.download_mbps} Mbps · ↑ ${res.upload_mbps} Mbps`,
+                    };
+                  })
+                }
                 onSelectClient={(mac) => setSelectedClientMac(mac)}
               />
             )}
@@ -353,6 +376,7 @@ export default function App() {
             {tab === 'clients' && (
               <ClientsView
                 clients={snapshot.clients}
+                initialFilter={clientFilter}
                 busyKey={busyKey}
                 onToggleBlock={(mac, blocked) =>
                   runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
