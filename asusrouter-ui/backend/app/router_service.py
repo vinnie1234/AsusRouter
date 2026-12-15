@@ -13,11 +13,15 @@ import aiohttp
 from .config import AppConfig
 from .demo_data import DemoRouterSimulator
 from .firmware_service import FirmwareService
+from .history_service import HistoryService
 from .models import (
     ActionResponse,
     ClientConnectionEntry,
+    ClientDestinationHistory,
     ClientDevice,
+    ClientEventEntry,
     ClientLiveDetail,
+    ClientSamplePoint,
     ConnectionInfo,
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
@@ -119,6 +123,7 @@ class RouterService:
         self.demo = DemoRouterSimulator()
         self.ssh = SshService(config)
         self.firmware = FirmwareService()
+        self.history = HistoryService()
         self.force_demo_override: Optional[bool] = None
 
         self._session: Optional[aiohttp.ClientSession] = None
@@ -134,6 +139,7 @@ class RouterService:
         self._subscribers: set[asyncio.Queue[RouterSnapshot]] = set()
         self._client_memory: dict[str, dict[str, Any]] = {}
         self._last_heavy_fetch: float = 0.0
+        self._last_conntrack_sample: float = 0.0
         self._heavy_cache: dict[str, Any] = {}
 
     @property
@@ -414,6 +420,11 @@ class RouterService:
         led_enabled = bool(_get(led_data, "state", "led", default=led_data if isinstance(led_data, bool) else True))
 
         clients = self._extract_clients(clients_data, ssh_extras.get("mac_names", {}))
+        self.history.record_clients_snapshot(clients, mono_now)
+        if self.config.ssh_enabled and (mono_now - self._last_conntrack_sample) >= 30.0:
+            self._last_conntrack_sample = mono_now
+            ip_to_mac = {c.ip: c.mac for c in clients if c.online and c.ip and c.ip != "—"}
+            asyncio.create_task(self._sample_conntrack_bg(ip_to_mac))
         wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
@@ -858,12 +869,47 @@ class RouterService:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om Merlin syslog te bekijken.")
         return await self.ssh.get_syslog(lines=lines)
 
+    async def _sample_conntrack_bg(self, ip_to_mac: dict[str, str]) -> None:
+        try:
+            grouped = await self.ssh.sample_lan_conntrack(ip_to_mac)
+            for mac, entries in grouped.items():
+                self.history.record_destinations(mac, entries)
+        except Exception as exc:
+            logger.debug("Background conntrack sample skipped: %s", exc)
+
     async def get_client_live_details(self, mac: str) -> ClientLiveDetail:
         snap = await self.get_snapshot()
         target = next((c for c in snap.clients if c.mac.upper() == mac.upper()), None)
         ip = target.ip if target else "—"
 
         if self.is_demo_mode:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            demo_conns = [
+                ClientConnectionEntry(
+                    protocol="TCP",
+                    dst_ip="142.250.179.142",
+                    dst_port="443",
+                    src_port="54122",
+                    state="ESTABLISHED",
+                    hostname="ams15s41-in-f14.1e100.net",
+                    service_label="HTTPS",
+                    org_hint="Google / YouTube",
+                    bytes_up=18420,
+                    bytes_down=412890,
+                ),
+                ClientConnectionEntry(
+                    protocol="UDP",
+                    dst_ip="172.64.155.12",
+                    dst_port="443",
+                    src_port="61042",
+                    state="ASSURED",
+                    hostname="cloudflare-edge.net",
+                    service_label="QUIC / HTTP3",
+                    org_hint="Cloudflare",
+                    bytes_up=6400,
+                    bytes_down=92400,
+                ),
+            ]
             return ClientLiveDetail(
                 mac=mac.upper(),
                 ip=ip,
@@ -873,49 +919,60 @@ class RouterService:
                 idle_seconds=2,
                 rx_total_mb=1428.5,
                 tx_total_mb=246.1,
-                active_connections=[
-                    ClientConnectionEntry(
-                        protocol="TCP",
+                active_connections=demo_conns,
+                events=[
+                    ClientEventEntry(timestamp=now_iso, event_type="online", summary="Verbonden op 5GHz"),
+                    ClientEventEntry(timestamp=now_iso, event_type="band", summary="Band gewisseld: 2.4GHz → 5GHz"),
+                ],
+                samples=[
+                    ClientSamplePoint(timestamp=now_iso, rssi=-54, link_mbps=866, rx_mbps=12.4, tx_mbps=1.8),
+                ],
+                destination_history=[
+                    ClientDestinationHistory(
                         dst_ip="142.250.179.142",
-                        dst_port="443",
-                        src_port="54122",
-                        state="ESTABLISHED",
                         hostname="ams15s41-in-f14.1e100.net",
                         service_label="HTTPS",
                         org_hint="Google / YouTube",
-                        bytes_up=18420,
-                        bytes_down=412890,
-                    ),
-                    ClientConnectionEntry(
-                        protocol="UDP",
-                        dst_ip="172.64.155.12",
+                        protocol="TCP",
                         dst_port="443",
-                        src_port="61042",
-                        state="ASSURED",
-                        hostname="cloudflare-edge.net",
-                        service_label="QUIC / HTTP3",
-                        org_hint="Cloudflare",
-                        bytes_up=6400,
-                        bytes_down=92400,
-                    ),
+                        first_seen=now_iso,
+                        last_seen=now_iso,
+                        hit_count=14,
+                        bytes_down=412890,
+                        bytes_up=18420,
+                    )
                 ],
                 ssh_used=True,
             )
 
+        events, samples, dest_hist = self.history.get_client_history(mac)
         if not self.config.ssh_enabled:
             return ClientLiveDetail(
                 mac=mac.upper(),
                 ip=ip,
+                events=events,
+                samples=samples,
+                destination_history=dest_hist,
                 ssh_used=False,
                 note="Schakel LAN-only SSH in voor extra Wi-Fi radio-stats, TX/RX bytes, DHCP-lease en actieve sessies.",
             )
 
         try:
-            return await self.ssh.get_client_live_details(mac, ip)
+            detail = await self.ssh.get_client_live_details(mac, ip)
+            if detail.active_connections:
+                self.history.record_destinations(mac, detail.active_connections)
+                events, samples, dest_hist = self.history.get_client_history(mac)
+            detail.events = events
+            detail.samples = samples
+            detail.destination_history = dest_hist
+            return detail
         except Exception as exc:
             return ClientLiveDetail(
                 mac=mac.upper(),
                 ip=ip,
+                events=events,
+                samples=samples,
+                destination_history=dest_hist,
                 ssh_used=False,
                 note=f"SSH-fout ({self.config.router_host}:{self.config.ssh_port}): {exc}",
             )

@@ -77,6 +77,34 @@ export interface ClientConnectionEntry {
   bytes_down?: number | null;
 }
 
+export interface ClientEventEntry {
+  timestamp: string;
+  event_type: string;
+  summary: string;
+}
+
+export interface ClientSamplePoint {
+  timestamp: string;
+  rssi: number | null;
+  link_mbps: number | null;
+  rx_mbps: number;
+  tx_mbps: number;
+}
+
+export interface ClientDestinationHistory {
+  dst_ip: string;
+  hostname: string | null;
+  service_label: string | null;
+  org_hint: string | null;
+  protocol: string;
+  dst_port: string;
+  first_seen: string;
+  last_seen: string;
+  hit_count: number;
+  bytes_down: number;
+  bytes_up: number;
+}
+
 export interface ClientLiveDetail {
   mac: string;
   ip: string;
@@ -88,6 +116,9 @@ export interface ClientLiveDetail {
   rx_total_mb: number | null;
   tx_total_mb: number | null;
   active_connections: ClientConnectionEntry[];
+  events: ClientEventEntry[];
+  samples: ClientSamplePoint[];
+  destination_history: ClientDestinationHistory[];
   ssh_used: boolean;
   note: string | null;
 }

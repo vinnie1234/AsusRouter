@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import hashlib
 import ipaddress
 import logging
@@ -713,8 +714,8 @@ class SshService:
 
         rx_mb: float | None = None
         tx_mb: float | None = None
-        m_rx = re.search(r"rx data bytes:\s*(\d+)", wl_text, re.IGNORECASE)
-        m_tx = re.search(r"tx data bytes:\s*(\d+)", wl_text, re.IGNORECASE)
+        m_rx = re.search(r"rx\s+(?:data|total|unicast)\s+bytes:\s*(\d+)", wl_text, re.IGNORECASE)
+        m_tx = re.search(r"tx\s+(?:data|total|unicast)\s+bytes:\s*(\d+)", wl_text, re.IGNORECASE)
         if m_rx:
             rx_mb = round(int(m_rx.group(1)) / (1024 * 1024), 2)
         if m_tx:
@@ -730,11 +731,13 @@ class SshService:
         if lease_line:
             cols = lease_line.split()
             if cols and cols[0].isdigit():
-                from datetime import datetime, timezone
-
                 ts = int(cols[0])
                 if ts > 0:
-                    dhcp_exp = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+                    # Asuswrt-Merlin stores remaining lease seconds when < 1e9, else epoch timestamp
+                    if ts < 1_000_000_000:
+                        dhcp_exp = (datetime.now(timezone.utc) + timedelta(seconds=ts)).isoformat()
+                    else:
+                        dhcp_exp = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
         conns: list[ClientConnectionEntry] = []
         for line in sections.get("CONNTRACK", []):
@@ -772,6 +775,44 @@ class SshService:
             active_connections=conns,
             ssh_used=True,
         )
+
+    async def sample_lan_conntrack(self, ip_to_mac: dict[str, str]) -> dict[str, list[ClientConnectionEntry]]:
+        """Sample active LAN conntrack rows in one command for device activity history."""
+        if not self.config.ssh_enabled or not ip_to_mac:
+            return {}
+        raw = await self._run_command("head -n 220 /proc/net/nf_conntrack 2>/dev/null || true", timeout=6)
+        grouped: dict[str, list[ClientConnectionEntry]] = {}
+        for line in raw.splitlines():
+            src_m = re.search(r"\bsrc=([0-9.]+)", line)
+            if not src_m:
+                continue
+            src_ip = src_m.group(1)
+            mac = ip_to_mac.get(src_ip)
+            if not mac:
+                continue
+            proto_m = re.search(r"\b(tcp|udp|icmp)\b", line, re.IGNORECASE)
+            dst_m = re.search(r"\bdst=([0-9.]+)", line)
+            sport_m = re.search(r"\bsport=(\d+)", line)
+            dport_m = re.search(r"\bdport=(\d+)", line)
+            state_m = re.search(r"\b(ESTABLISHED|SYN_SENT|TIME_WAIT|CLOSE_WAIT|ASSURED)\b", line)
+            bytes_matches = re.findall(r"\bbytes=(\d+)", line)
+            if not dst_m:
+                continue
+            entry = ClientConnectionEntry(
+                protocol=(proto_m.group(1).upper() if proto_m else "IP"),
+                dst_ip=dst_m.group(1),
+                dst_port=(dport_m.group(1) if dport_m else "—"),
+                src_port=(sport_m.group(1) if sport_m else ""),
+                state=(state_m.group(1) if state_m else ""),
+                bytes_up=int(bytes_matches[0]) if len(bytes_matches) >= 1 else None,
+                bytes_down=int(bytes_matches[1]) if len(bytes_matches) >= 2 else None,
+            )
+            grouped.setdefault(mac, []).append(entry)
+
+        all_entries = [e for lst in grouped.values() for e in lst]
+        if all_entries:
+            await self._enrich_connections(all_entries)
+        return grouped
 
     async def wake_on_lan(self, mac: str) -> None:
         if not MAC_REGEX.match(mac):

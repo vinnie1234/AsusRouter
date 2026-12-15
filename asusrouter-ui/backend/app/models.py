@@ -83,6 +83,34 @@ class ClientConnectionEntry(BaseModel):
     bytes_down: int | None = None
 
 
+class ClientEventEntry(BaseModel):
+    timestamp: str
+    event_type: str
+    summary: str
+
+
+class ClientSamplePoint(BaseModel):
+    timestamp: str
+    rssi: int | None = None
+    link_mbps: float | None = None
+    rx_mbps: float = 0.0
+    tx_mbps: float = 0.0
+
+
+class ClientDestinationHistory(BaseModel):
+    dst_ip: str
+    hostname: str | None = None
+    service_label: str | None = None
+    org_hint: str | None = None
+    protocol: str
+    dst_port: str
+    first_seen: str
+    last_seen: str
+    hit_count: int = 1
+    bytes_down: int = 0
+    bytes_up: int = 0
+
+
 class ClientLiveDetail(BaseModel):
     mac: str
     ip: str
@@ -94,6 +122,9 @@ class ClientLiveDetail(BaseModel):
     rx_total_mb: float | None = None
     tx_total_mb: float | None = None
     active_connections: list[ClientConnectionEntry] = Field(default_factory=list)
+    events: list[ClientEventEntry] = Field(default_factory=list)
+    samples: list[ClientSamplePoint] = Field(default_factory=list)
+    destination_history: list[ClientDestinationHistory] = Field(default_factory=list)
     ssh_used: bool = False
     note: str | None = None
 
