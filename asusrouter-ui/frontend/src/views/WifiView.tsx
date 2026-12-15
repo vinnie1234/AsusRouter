@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Copy, Eye, EyeOff, Pencil, QrCode, Radar, Radio, Sparkles, Users, Wifi } from 'lucide-react';
+import { Copy, Eye, EyeOff, Pencil, QrCode, Radar, Radio, Sparkles, Users, Wand2, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../api';
 import { Badge, Card, SignalBars, ToggleSwitch } from '../components/UiPrimitives';
-import type { WifiScanResponse, WlanNetwork } from '../types';
+import type { RadioStatus, WifiScanResponse, WlanNetwork } from '../types';
 
 function buildWifiQrPayload(wlan: WlanNetwork): string {
   const esc = (s: string) => s.replace(/([\\;,:"])/g, '\\$1');
@@ -13,12 +13,15 @@ function buildWifiQrPayload(wlan: WlanNetwork): string {
 
 export function WifiView({
   wlans,
+  radios = [],
   sshReady,
   busyKey,
   onToggleWlan,
   onEditWlan,
+  onAutoFixChannels,
 }: {
   wlans: WlanNetwork[];
+  radios?: RadioStatus[];
   sshReady: boolean;
   busyKey: string | null;
   onToggleWlan: (id: string, enabled: boolean) => void;
@@ -29,6 +32,7 @@ export function WifiView({
     hidden: boolean;
     channel?: number | null;
   }) => void;
+  onAutoFixChannels: () => void;
 }) {
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [qrTarget, setQrTarget] = useState<WlanNetwork | null>(null);
@@ -96,6 +100,10 @@ export function WifiView({
 
   const renderCard = (w: WlanNetwork) => {
     const showPass = Boolean(revealed[w.id]);
+    const liveRadio = radios.find((r) => r.band === w.band);
+    const activeChannel = w.channel ?? liveRadio?.channel ?? null;
+    const activeBw =
+      w.bandwidth || (liveRadio?.bandwidth_mhz ? `${liveRadio.bandwidth_mhz} MHz` : null);
     return (
       <Card key={w.id} className="p-5">
         <div className="flex items-start justify-between gap-3">
@@ -113,13 +121,19 @@ export function WifiView({
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-semibold text-white">{w.ssid}</h3>
                 <Badge tone={w.band === '5GHz' ? 'sky' : 'amber'}>{w.band}</Badge>
+                {activeChannel !== null && (
+                  <Badge tone="emerald">
+                    Kanaal {activeChannel}
+                    {activeBw ? ` · ${activeBw}` : ''}
+                  </Badge>
+                )}
                 {w.is_guest && <Badge tone="neutral">Gastnetwerk</Badge>}
                 {w.hidden && <Badge tone="neutral">Verborgen</Badge>}
               </div>
               <div className="mt-0.5 text-xs text-slate-400">
                 {w.auth_mode}
-                {w.channel ? ` · Kanaal ${w.channel}` : ''}
-                {w.bandwidth ? ` · ${w.bandwidth}` : ''}
+                {activeChannel ? ` · Kanaal ${activeChannel}` : ''}
+                {activeBw ? ` · ${activeBw}` : ''}
               </div>
             </div>
           </div>
@@ -265,6 +279,15 @@ export function WifiView({
               <Radar className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
               {scanning ? 'Buurt scannen (±4s)...' : 'Scan Buurt Wi-Fi'}
             </button>
+            <button
+              type="button"
+              disabled={!sshReady || scanning || busyKey === 'wifi-autofix'}
+              onClick={onAutoFixChannels}
+              className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-400 disabled:opacity-40"
+            >
+              <Wand2 className={`h-3.5 w-3.5 ${busyKey === 'wifi-autofix' ? 'animate-pulse' : ''}`} />
+              {busyKey === 'wifi-autofix' ? 'Kanalen optimaliseren...' : 'Auto-Fix Beste Kanalen'}
+            </button>
           </div>
         </div>
 
@@ -290,47 +313,73 @@ export function WifiView({
                   const buckets = scanData.channel_usage.filter((u) => u.band === band);
                   const recChannel = band === '2.4GHz' ? scanData.recommended_2g : scanData.recommended_5g;
                   const ownWlan = mainWlans.find((w) => w.band === band);
+                  const liveRadio = radios.find((r) => r.band === band);
+                  const ownChannel = liveRadio?.channel ?? ownWlan?.channel ?? null;
+                  const ownBw = liveRadio?.bandwidth_mhz ?? null;
+                  const alreadyOptimal = ownChannel !== null && ownChannel === recChannel;
                   return (
                     <div
                       key={band}
                       className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs"
                     >
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={band === '5GHz' ? 'sky' : 'amber'}>{band}</Badge>
                           <span className="font-semibold text-white">Kanaalbezetting</span>
-                          {ownWlan?.channel ? (
-                            <span className="text-[11px] text-slate-400">
-                              Jouw kanaal: <strong className="text-sky-300">{ownWlan.channel}</strong>
-                            </span>
-                          ) : null}
+                          <Badge tone="sky">
+                            Jouw kanaal:{' '}
+                            {ownChannel !== null
+                              ? `${ownChannel}${ownBw ? ` (${ownBw} MHz)` : ''}`
+                              : 'Auto / onbekend'}
+                          </Badge>
                         </div>
-                        <button
-                          type="button"
-                          disabled={!sshReady || !ownWlan}
-                          onClick={() => applyRecommendedChannel(band, recChannel)}
-                          className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
-                        >
-                          <Sparkles className="h-3 w-3" />
-                          Beste kanaal: {recChannel}
-                        </button>
+                        {alreadyOptimal ? (
+                          <Badge tone="emerald">
+                            <Sparkles className="mr-1 inline h-3 w-3" />
+                            Optimaal (Kanaal {recChannel})
+                          </Badge>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!sshReady || !ownWlan}
+                            onClick={() => applyRecommendedChannel(band, recChannel)}
+                            className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+                          >
+                            <Wand2 className="h-3 w-3" />
+                            Fix naar Kanaal {recChannel}
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex items-end gap-1.5 pt-2">
                         {buckets.map((b) => {
                           const congestion = Math.max(8, 100 - b.score);
-                          const isOwn = Boolean(b.own_ssid) || ownWlan?.channel === b.channel;
+                          const isOwn =
+                            (ownChannel !== null && ownChannel === b.channel) ||
+                            Boolean(b.own_ssid);
                           const isRec = b.channel === recChannel;
                           return (
                             <div
                               key={`${band}-${b.channel}`}
-                              title={`Kanaal ${b.channel}: ${b.networks_count} buurnetwerken · Score ${b.score}/100${b.max_rssi ? ` · Sterkste ${b.max_rssi} dBm` : ''}`}
+                              title={`Kanaal ${b.channel}${isOwn ? ' (JOUW KANAAL)' : ''}: ${b.networks_count} buurnetwerken · Vrije score ${b.score}/100${b.max_rssi ? ` · Sterkste ${b.max_rssi} dBm` : ''}`}
                               className="flex flex-1 flex-col items-center gap-1"
                             >
-                              <span className="tabular-nums text-[9px] text-slate-500">
-                                {b.networks_count > 0 ? `${b.networks_count}x` : ''}
+                              <span
+                                className={`tabular-nums text-[9px] font-bold ${
+                                  isOwn ? 'text-sky-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {isOwn ? 'JIJ' : b.networks_count > 0 ? `${b.networks_count}x` : ''}
                               </span>
-                              <div className="flex h-16 w-full items-end rounded-md bg-slate-950/80 p-0.5">
+                              <div
+                                className={`flex h-16 w-full items-end rounded-md p-0.5 ${
+                                  isOwn
+                                    ? 'bg-sky-500/20 ring-2 ring-sky-400'
+                                    : isRec
+                                      ? 'bg-emerald-500/10 ring-1 ring-emerald-400/50'
+                                      : 'bg-slate-950/80'
+                                }`}
+                              >
                                 <div
                                   className={`w-full rounded-sm transition-all ${
                                     isOwn
@@ -347,7 +396,7 @@ export function WifiView({
                                 />
                               </div>
                               <span
-                                className={`tabular-nums text-[10px] font-medium ${
+                                className={`tabular-nums text-[10px] font-semibold ${
                                   isOwn
                                     ? 'text-sky-300'
                                     : isRec

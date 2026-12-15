@@ -34,6 +34,7 @@ export const api = {
 
   getWifiScan: () => request<WifiScanResponse | null>('wifi/scan'),
   runWifiScan: () => request<WifiScanResponse>('wifi/scan', { method: 'POST' }),
+  autoFixWifiChannels: () => request<ActionResponse>('wifi/auto-fix', { method: 'POST' }),
 
   subscribeLive: (
     onSnapshot: (snap: RouterSnapshot) => void,

@@ -406,6 +406,7 @@ export default function App() {
             {tab === 'wifi' && (
               <WifiView
                 wlans={snapshot.wlans}
+                radios={snapshot.radios}
                 sshReady={sshReady}
                 busyKey={busyKey}
                 onToggleWlan={(id, enabled) =>
@@ -413,6 +414,9 @@ export default function App() {
                 }
                 onEditWlan={(payload) =>
                   runAction(`wlan-edit-${payload.id}`, () => api.editWlan(payload))
+                }
+                onAutoFixChannels={() =>
+                  runAction('wifi-autofix', () => api.autoFixWifiChannels())
                 }
               />
             )}

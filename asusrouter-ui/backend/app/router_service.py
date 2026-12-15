@@ -501,6 +501,13 @@ class RouterService:
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
         ports = self._extract_ports(ports_data, ssh_extras.get("ssh_ports"))
         radios = self._build_radios(ssh_extras.get("radios"), wlans, clients, temp_2g, temp_5g)
+        for w in wlans:
+            match_r = next((r for r in radios if r.band == w.band), None)
+            if match_r:
+                if not w.channel and match_r.channel:
+                    w.channel = match_r.channel
+                if not w.bandwidth and match_r.bandwidth_mhz:
+                    w.bandwidth = f"{match_r.bandwidth_mhz} MHz"
         kernel_stats: KernelStats = ssh_extras.get("kernel") or KernelStats()
         addons_usb: AddonsUsbInfo = ssh_extras.get("addons_usb") or AddonsUsbInfo()
         aiprotection: AiProtectionInfo = ssh_extras.get("aiprotection") or AiProtectionInfo(enabled=False)
@@ -1264,9 +1271,57 @@ class RouterService:
             return res
         snap = await self.get_snapshot()
         own_ssids = {w.ssid for w in snap.wlans if w.ssid}
-        res = await self.ssh.scan_wifi_neighbors(own_ssids=own_ssids)
+        own_channels = {
+            r.band: (r.channel, r.ssid or next((w.ssid for w in snap.wlans if not w.is_guest and w.band == r.band), r.band))
+            for r in snap.radios
+            if r.channel
+        }
+        res = await self.ssh.scan_wifi_neighbors(own_ssids=own_ssids, own_channels=own_channels)
         self._last_wifi_scan = res
         return res
+
+    async def auto_fix_wifi_channels(self) -> ActionResponse:
+        scan = self._last_wifi_scan
+        if scan is None:
+            scan = await self.scan_wifi_neighbors()
+
+        snap = await self.get_snapshot()
+        cur_2g = next((r.channel for r in snap.radios if r.band == "2.4GHz"), None)
+        cur_5g = next((r.channel for r in snap.radios if r.band == "5GHz"), None)
+        bw_5g = next((r.bandwidth_mhz for r in snap.radios if r.band == "5GHz"), 80) or 80
+
+        target_2g = scan.recommended_2g
+        target_5g = scan.recommended_5g
+
+        if self.is_demo_mode:
+            for w in self.demo.wlans:
+                if not w.is_guest and w.band == "2.4GHz":
+                    w.channel = target_2g
+                elif not w.is_guest and w.band == "5GHz":
+                    w.channel = target_5g
+            self._last_wifi_scan = self.demo.get_demo_wifi_scan()
+            await self.refresh_once()
+            return ActionResponse(
+                ok=True,
+                message=f"Kanalen geoptimaliseerd: 2.4 GHz → kanaal {target_2g}, 5 GHz → kanaal {target_5g} (demo)",
+            )
+
+        if cur_2g == target_2g and cur_5g == target_5g:
+            return ActionResponse(
+                ok=True,
+                message=f"Je Wi-Fi zit al op de beste kanalen (2.4 GHz: {cur_2g}, 5 GHz: {cur_5g}).",
+            )
+
+        await self.ssh.apply_wifi_channels(
+            ch_2g=target_2g if cur_2g != target_2g else None,
+            ch_5g=target_5g if cur_5g != target_5g else None,
+            bw_5g=bw_5g,
+        )
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(
+            ok=True,
+            message=f"Kanalen aangepast: 2.4 GHz → {target_2g}, 5 GHz → {target_5g} (draadloos herstart)",
+        )
 
     def get_last_wifi_scan(self) -> WifiScanResponse | None:
         if self.is_demo_mode and self._last_wifi_scan is None:

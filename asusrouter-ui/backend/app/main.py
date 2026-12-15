@@ -148,6 +148,14 @@ async def run_wifi_scan() -> WifiScanResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/wifi/auto-fix", response_model=ActionResponse)
+async def auto_fix_wifi_channels() -> ActionResponse:
+    try:
+        return await router_service.auto_fix_wifi_channels()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/diagnostics")
 async def get_diagnostics() -> dict:
     try:

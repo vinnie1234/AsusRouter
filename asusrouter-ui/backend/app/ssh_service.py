@@ -1044,10 +1044,40 @@ class SshService:
         }
         if password is not None and password.strip():
             pairs[f"{prefix}_wpa_psk"] = _clean_nvram_text(password, 63)
-        if channel is not None and prefix in ("wl0", "wl1"):
-            pairs[f"{prefix}_channel"] = str(max(0, int(channel)))
+        if channel is not None and prefix in ("wl0", "wl1", "wl2"):
+            ch_int = max(0, int(channel))
+            pairs[f"{prefix}_channel"] = str(ch_int)
+            if ch_int == 0:
+                pairs[f"{prefix}_chanspec"] = "0"
+            elif prefix in ("wl1", "wl2") and ch_int >= 36:
+                pairs[f"{prefix}_chanspec"] = f"{ch_int}/80" if ch_int <= 144 else str(ch_int)
+            else:
+                pairs[f"{prefix}_chanspec"] = str(ch_int)
 
         await self._nvram_apply(pairs, ["wireless"])
+
+    async def apply_wifi_channels(
+        self,
+        ch_2g: int | None = None,
+        ch_5g: int | None = None,
+        bw_5g: int = 80,
+    ) -> None:
+        pairs: dict[str, str] = {}
+        if ch_2g is not None:
+            c2 = max(1, min(13, int(ch_2g)))
+            pairs["wl0_channel"] = str(c2)
+            pairs["wl0_chanspec"] = str(c2)
+        if ch_5g is not None:
+            c5 = int(ch_5g)
+            pairs["wl1_channel"] = str(c5)
+            if bw_5g >= 160 and c5 in (36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128):
+                pairs["wl1_chanspec"] = f"{c5}/160"
+            elif bw_5g >= 80 and c5 <= 144:
+                pairs["wl1_chanspec"] = f"{c5}/80"
+            else:
+                pairs["wl1_chanspec"] = str(c5)
+        if pairs:
+            await self._nvram_apply(pairs, ["wireless"])
 
     async def update_vlan_iptv(self, req: VlanIptvUpdateRequest) -> None:
         def _vid(v: str) -> str:
@@ -1344,7 +1374,11 @@ class SshService:
             await self._enrich_connections(all_entries)
         return grouped
 
-    async def scan_wifi_neighbors(self, own_ssids: set[str] | None = None) -> WifiScanResponse:
+    async def scan_wifi_neighbors(
+        self,
+        own_ssids: set[str] | None = None,
+        own_channels: dict[str, tuple[int, str]] | None = None,
+    ) -> WifiScanResponse:
         if not self.config.ssh_enabled:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om de Wi-Fi buurtscan uit te voeren.")
         cmd = (
@@ -1444,7 +1478,7 @@ class SshService:
                 )
 
         neighbors.sort(key=lambda n: n.rssi, reverse=True)
-        usage, rec_2g, rec_5g = self._compute_wifi_channel_usage(neighbors)
+        usage, rec_2g, rec_5g = self._compute_wifi_channel_usage(neighbors, own_channels=own_channels)
         return WifiScanResponse(
             scanned_at=datetime.now(timezone.utc).isoformat(),
             neighbors=neighbors,
@@ -1456,18 +1490,21 @@ class SshService:
     @staticmethod
     def _compute_wifi_channel_usage(
         neighbors: list[WifiNeighborNetwork],
+        own_channels: dict[str, tuple[int, str]] | None = None,
     ) -> tuple[list[ChannelUsageBucket], int, int]:
         buckets: list[ChannelUsageBucket] = []
+        own_map = own_channels or {}
 
-        # 2.4 GHz (channels 1..13, recommend among non-overlapping 1, 6, 11)
+        # 2.4 GHz (channels 1..13, recommend among standard non-overlapping 1, 6, 11)
         ch2_list = list(range(1, 14))
         n2 = [n for n in neighbors if n.band == "2.4GHz" and not n.is_own]
         own2 = [n for n in neighbors if n.band == "2.4GHz" and n.is_own]
+        live_2g_ch, live_2g_ssid = own_map.get("2.4GHz", (None, None))
         best_2g, best_2g_score = 1, -1
         for ch in ch2_list:
             direct = [n for n in n2 if n.channel == ch]
             overlap = [n for n in n2 if abs(n.channel - ch) <= 2]
-            own_here = next((n.ssid for n in own2 if n.channel == ch), None)
+            own_here = live_2g_ssid if live_2g_ch == ch else next((n.ssid for n in own2 if n.channel == ch), None)
             penalty = sum(max(8, 110 + n.rssi) // (1 + abs(n.channel - ch)) for n in overlap)
             score = max(0, 100 - penalty)
             if ch in (1, 6, 11) and score > best_2g_score:
@@ -1484,15 +1521,31 @@ class SshService:
                 )
             )
 
-        # 5 GHz standard channels
+        # 5 GHz standard channels (account for 80MHz bonded blocks: [36-48], [52-64], [100-112], [132-140])
         ch5_list = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 132, 136, 140]
         n5 = [n for n in neighbors if n.band == "5GHz" and not n.is_own]
         own5 = [n for n in neighbors if n.band == "5GHz" and n.is_own]
+        live_5g_ch, live_5g_ssid = own_map.get("5GHz", (None, None))
+
+        def _block5(c: int) -> int:
+            if 36 <= c <= 48:
+                return 1
+            if 52 <= c <= 64:
+                return 2
+            if 100 <= c <= 112:
+                return 3
+            return 4
+
         best_5g, best_5g_score = 36, -1
         for ch in ch5_list:
             direct = [n for n in n5 if n.channel == ch]
-            own_here = next((n.ssid for n in own5 if n.channel == ch), None)
-            penalty = sum(max(10, 110 + n.rssi) for n in direct)
+            blk = _block5(ch)
+            same_block = [n for n in n5 if _block5(n.channel) == blk]
+            own_here = live_5g_ssid if live_5g_ch == ch else next((n.ssid for n in own5 if n.channel == ch), None)
+            # Direct interference weighs full, bonded block overlap (40/80MHz neighbors) weighs 40%
+            penalty = sum(max(12, 110 + n.rssi) for n in direct) + sum(
+                max(5, (105 + n.rssi) // 2) for n in same_block if n.channel != ch
+            )
             score = max(0, 100 - penalty)
             if score > best_5g_score:
                 best_5g_score = score
