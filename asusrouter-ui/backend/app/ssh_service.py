@@ -7,6 +7,14 @@ from pathlib import Path
 import re
 import shlex
 from typing import Optional
+import warnings
+
+try:
+    from cryptography.utils import CryptographyDeprecationWarning
+
+    warnings.filterwarnings("ignore", category=CryptographyDeprecationWarning, module=r"asyncssh\..*")
+except Exception:
+    pass
 
 import asyncssh
 
