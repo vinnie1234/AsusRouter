@@ -354,12 +354,22 @@ export function DashboardView({
                       )}
                     </div>
                     <div className="tabular-nums text-right text-xs">
-                      <div className="font-medium text-sky-300">
-                        ↓ {client.rx_mbps.toFixed(1)} Mbps
-                      </div>
-                      <div className="text-slate-500">
-                        ↑ {client.tx_mbps.toFixed(1)} Mbps
-                      </div>
+                      {client.rx_mbps > 0 || client.tx_mbps > 0 ? (
+                        <>
+                          <div className="font-medium text-sky-300">
+                            ↓ {client.rx_mbps.toFixed(1)} Mbps
+                          </div>
+                          <div className="text-slate-500">
+                            ↑ {client.tx_mbps.toFixed(1)} Mbps
+                          </div>
+                        </>
+                      ) : client.tx_rate_mbps ? (
+                        <div className="font-medium text-slate-300">
+                          {client.tx_rate_mbps} Mbps link
+                        </div>
+                      ) : (
+                        <div className="text-slate-500">Online</div>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -17,6 +17,7 @@ export const api = {
   getSnapshot: (refresh = false) =>
     request<RouterSnapshot>(`snapshot?refresh=${refresh ? 'true' : 'false'}`),
 
+  getDiagnostics: () => request<Record<string, unknown>>('diagnostics'),
   getFirmware: () => request<FirmwareStatus>('firmware'),
   checkFirmware: () => request<FirmwareStatus>('firmware/check', { method: 'POST' }),
 
@@ -35,6 +36,18 @@ export const api = {
       body: JSON.stringify({ id, enabled }),
     }),
 
+  editWlan: (payload: {
+    id: string;
+    ssid: string;
+    password?: string;
+    hidden: boolean;
+    channel?: number | null;
+  }) =>
+    request<ActionResponse>('actions/wlan-edit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   setVpn: (id: string, enabled: boolean) =>
     request<ActionResponse>('actions/vpn', {
       method: 'POST',
@@ -45,6 +58,12 @@ export const api = {
     request<ActionResponse>('actions/client-block', {
       method: 'POST',
       body: JSON.stringify({ mac, blocked }),
+    }),
+
+  renameClient: (mac: string, name: string) =>
+    request<ActionResponse>('actions/client-rename', {
+      method: 'POST',
+      body: JSON.stringify({ mac, name }),
     }),
 
   wakeOnLan: (mac: string) =>
@@ -60,6 +79,78 @@ export const api = {
     }),
 
   rebootRouter: () => request<ActionResponse>('actions/reboot', { method: 'POST' }),
+
+  saveDhcpDns: (payload: {
+    dhcp_enabled: boolean;
+    dhcp_start: string;
+    dhcp_end: string;
+    dhcp_lease: number;
+    lan_domain: string;
+    lan_dns1: string;
+    lan_dns2: string;
+    wan_dns_auto: boolean;
+    wan_dns1: string;
+    wan_dns2: string;
+    dot_enabled: boolean;
+  }) =>
+    request<ActionResponse>('settings/dhcp-dns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addStaticLease: (mac: string, ip: string, name: string) =>
+    request<ActionResponse>('settings/static-lease', {
+      method: 'POST',
+      body: JSON.stringify({ mac, ip, name }),
+    }),
+
+  deleteStaticLease: (mac: string) =>
+    request<ActionResponse>('settings/static-lease/delete', {
+      method: 'POST',
+      body: JSON.stringify({ mac }),
+    }),
+
+  addPortForward: (payload: {
+    name: string;
+    protocol: 'TCP' | 'UDP' | 'BOTH';
+    external_port: string;
+    internal_ip: string;
+    internal_port: string;
+  }) =>
+    request<ActionResponse>('settings/port-forward', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePortForward: (index: number) =>
+    request<ActionResponse>('settings/port-forward/delete', {
+      method: 'POST',
+      body: JSON.stringify({ index }),
+    }),
+
+  saveSecurity: (payload: {
+    firewall_enabled: boolean;
+    dos_protection: boolean;
+    wan_ping_respond: boolean;
+    upnp_enabled: boolean;
+    wan_web_access: boolean;
+    port_forwarding_enabled: boolean;
+  }) =>
+    request<ActionResponse>('settings/security', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveSystemConfig: (payload: {
+    hostname: string;
+    ntp_server: string;
+    reboot_schedule_enabled: boolean;
+    smart_connect: boolean;
+  }) =>
+    request<ActionResponse>('settings/system', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(

@@ -6,6 +6,7 @@ import {
   Network,
   RefreshCw,
   Router,
+  Server,
   Settings2,
   Shield,
   Wifi,
@@ -15,18 +16,20 @@ import { Badge } from './components/UiPrimitives';
 import type { FirmwareStatus, RouterSnapshot } from './types';
 import { ClientsView } from './views/ClientsView';
 import { DashboardView } from './views/DashboardView';
+import { NetworkSettingsView } from './views/NetworkSettingsView';
 import { SystemView } from './views/SystemView';
 import { TopologyView } from './views/TopologyView';
 import { VpnView } from './views/VpnView';
 import { WifiView } from './views/WifiView';
 
-type TabId = 'dashboard' | 'topology' | 'clients' | 'wifi' | 'vpn' | 'system';
+type TabId = 'dashboard' | 'topology' | 'clients' | 'wifi' | 'network' | 'vpn' | 'system';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'dashboard', label: 'Overzicht', icon: Activity },
   { id: 'topology', label: 'Topologie', icon: Network },
   { id: 'clients', label: 'Apparaten', icon: Laptop },
   { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
+  { id: 'network', label: 'LAN & DHCP', icon: Server },
   { id: 'vpn', label: 'VPN', icon: Shield },
   { id: 'system', label: 'Systeem', icon: Settings2 },
 ];
@@ -43,7 +46,7 @@ export default function App() {
     setToast({ text, tone });
     setTimeout(() => {
       setToast((curr) => (curr?.text === text ? null : curr));
-    }, 3500);
+    }, 3800);
   }, []);
 
   const fetchSnapshot = useCallback(async (forceRefresh = false) => {
@@ -121,8 +124,10 @@ export default function App() {
     );
   }
 
+  const sshReady = snapshot.settings.loaded_via_ssh || snapshot.connection.mode === 'demo';
+
   return (
-    <div className="min-h-screen bg-[#090C12] text-slate-100 pb-20 md:pb-0">
+    <div className="min-h-screen bg-[#090C12] pb-20 text-slate-100 md:pb-0">
       <div className="mx-auto flex min-h-screen max-w-[1600px]">
         {/* Desktop Sidebar */}
         <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-slate-800/80 bg-[#0C1018] p-4 md:flex">
@@ -150,10 +155,10 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm font-medium transition ${
                       active
-                        ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
-                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100 border border-transparent'
+                        ? 'border-sky-500/30 bg-sky-500/15 text-sky-300'
+                        : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
                     }`}
                   >
                     <span className="flex items-center gap-3">
@@ -182,7 +187,13 @@ export default function App() {
                   {snapshot.connection.mode === 'live' ? 'LIVE' : 'DEMO'}
                 </Badge>
               </div>
-              <div className="mt-1.5 tabular-nums text-[11px] text-slate-500">
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                <span>SSH</span>
+                <span className={sshReady ? 'text-emerald-400' : 'text-slate-500'}>
+                  {sshReady ? 'Verbonden' : 'Uit'}
+                </span>
+              </div>
+              <div className="mt-1 tabular-nums text-[11px] text-slate-500">
                 Host: {snapshot.connection.router_host}
               </div>
             </div>
@@ -289,6 +300,7 @@ export default function App() {
             {tab === 'clients' && (
               <ClientsView
                 clients={snapshot.clients}
+                sshReady={sshReady}
                 busyKey={busyKey}
                 onToggleBlock={(mac, blocked) =>
                   runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
@@ -296,14 +308,48 @@ export default function App() {
                 onWakeOnLan={(mac) =>
                   runAction(`wol-${mac}`, () => api.wakeOnLan(mac))
                 }
+                onRenameClient={(mac, name) =>
+                  runAction(`rename-${mac}`, () => api.renameClient(mac, name))
+                }
+                onReserveIp={(mac, ip, name) =>
+                  runAction(`lease-${mac}`, () => api.addStaticLease(mac, ip, name))
+                }
               />
             )}
             {tab === 'wifi' && (
               <WifiView
                 wlans={snapshot.wlans}
+                sshReady={sshReady}
                 busyKey={busyKey}
                 onToggleWlan={(id, enabled) =>
                   runAction(`wlan-${id}`, () => api.setWlan(id, enabled))
+                }
+                onEditWlan={(payload) =>
+                  runAction(`wlan-edit-${payload.id}`, () => api.editWlan(payload))
+                }
+              />
+            )}
+            {tab === 'network' && (
+              <NetworkSettingsView
+                snapshot={snapshot}
+                busyKey={busyKey}
+                onSaveDhcpDns={(payload) =>
+                  runAction('dhcp-dns', () => api.saveDhcpDns(payload))
+                }
+                onAddStaticLease={(mac, ip, name) =>
+                  runAction('static-add', () => api.addStaticLease(mac, ip, name))
+                }
+                onDeleteStaticLease={(mac) =>
+                  runAction(`static-del-${mac}`, () => api.deleteStaticLease(mac))
+                }
+                onAddPortForward={(payload) =>
+                  runAction('pf-add', () => api.addPortForward(payload))
+                }
+                onDeletePortForward={(index) =>
+                  runAction(`pf-del-${index}`, () => api.deletePortForward(index))
+                }
+                onSaveSecurity={(payload) =>
+                  runAction('security', () => api.saveSecurity(payload))
                 }
               />
             )}
@@ -326,6 +372,9 @@ export default function App() {
                   runAction(`svc-${svc}`, () => api.restartService(svc))
                 }
                 onReboot={() => runAction('reboot', () => api.rebootRouter())}
+                onSaveSystemConfig={(payload) =>
+                  runAction('sys-config', () => api.saveSystemConfig(payload))
+                }
               />
             )}
           </main>
@@ -342,7 +391,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl px-2.5 py-1 text-[10px] font-medium ${
+              className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl px-1.5 py-1 text-[10px] font-medium ${
                 active ? 'text-sky-400' : 'text-slate-500'
               }`}
             >

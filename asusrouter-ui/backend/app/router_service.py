@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import ipaddress
 import logging
+import re
 import socket
 from typing import Any, Optional
 
@@ -15,21 +17,29 @@ from .models import (
     ActionResponse,
     ClientDevice,
     ConnectionInfo,
+    DhcpDnsUpdateRequest,
+    DhcpStaticLease,
     FirmwareStatus,
     MeshNode,
+    PortForwardAddRequest,
     PortForwardRule,
+    RouterSettingsBundle,
     RouterSnapshot,
+    SecurityUpdateRequest,
     SshStatus,
+    SystemConfigUpdateRequest,
     SystemMetrics,
     TelemetryPoint,
     VpnItem,
     WanInfo,
+    WlanEditRequest,
     WlanNetwork,
 )
 from .ssh_service import MAC_REGEX, SshService
 
 
 logger = logging.getLogger(__name__)
+MAC_LIKE_RE = re.compile(r"^([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}$")
 
 
 def _to_float(value: Any, default: float | None = 0.0) -> float | None:
@@ -63,6 +73,32 @@ def _get(obj: Any, *keys: str, default: Any = None) -> Any:
     return default
 
 
+def _unwrap_first(data: Any, *preferred_keys: Any) -> Any:
+    """Unwrap nested dicts such as {0: {...}} or {'main': {...}} or {Enum.MAIN: {...}}."""
+    if not isinstance(data, dict) or not data:
+        return data
+    for k in preferred_keys:
+        if k in data:
+            return data[k]
+    for k, v in data.items():
+        k_str = str(k).lower()
+        if any(str(pk).lower() in k_str for pk in preferred_keys):
+            return v
+    # If dict holds sub-dicts/objects keyed by unit/id, return first value
+    first_val = next(iter(data.values()))
+    if isinstance(first_val, dict) or hasattr(first_val, "__dict__"):
+        return first_val
+    return data
+
+
+def _is_valid_ipv4(text: str) -> bool:
+    try:
+        ip = ipaddress.IPv4Address(text.strip())
+        return not ip.is_unspecified
+    except Exception:
+        return False
+
+
 def _send_wol_udp(mac: str) -> None:
     if not MAC_REGEX.match(mac):
         raise ValueError(f"Invalid MAC address: {mac}")
@@ -88,6 +124,7 @@ class RouterService:
         self._identity: Any = None
         self._poll_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+        self._fetch_sem = asyncio.Semaphore(3)
 
         self._history: list[TelemetryPoint] = []
         self._latest_snapshot: Optional[RouterSnapshot] = None
@@ -145,7 +182,12 @@ class RouterService:
             use_ssl=self.config.use_ssl,
             session=self._session,
         )
-        await self._router.async_connect()
+        connected = await self._router.async_connect()
+        if connected is False:
+            await self._disconnect_router()
+            raise RuntimeError(
+                f"Inloggen op {self.config.router_host}:{self.config.effective_port} mislukt. Controleer IP, poort, SSL en wachtwoord."
+            )
         try:
             self._identity = await self._router.async_get_identity()
         except Exception:
@@ -171,10 +213,12 @@ class RouterService:
             enum_member = getattr(AsusData, name, None)
             if enum_member is None:
                 continue
-            try:
-                return await router.async_get_data(enum_member)
-            except Exception:
-                continue
+            async with self._fetch_sem:
+                try:
+                    return await router.async_get_data(enum_member)
+                except Exception as exc:
+                    logger.debug("Domain %s fetch failed: %s", name, exc)
+                    continue
         return None
 
     async def refresh_once(self) -> RouterSnapshot:
@@ -250,20 +294,23 @@ class RouterService:
         ssh_status, ssh_extras = ssh_result
 
         # CPU & RAM
-        cpu_total = _to_float(_get(cpu_data, "total", "usage", "cpu_total"))
+        cpu_total = _to_float(_get(cpu_data, "total", "usage", "cpu_total")) or 0.0
         if isinstance(cpu_data, dict) and "total" in cpu_data and isinstance(cpu_data["total"], dict):
-            cpu_total = _to_float(_get(cpu_data["total"], "usage", "total"))
+            cpu_total = _to_float(_get(cpu_data["total"], "usage", "total")) or 0.0
         cpu_cores: list[float] = []
         if isinstance(cpu_data, dict):
             for key, val in cpu_data.items():
                 if str(key).lower().startswith("core") or str(key).isdigit():
                     usage = _get(val, "usage", default=val)
-                    cpu_cores.append(round(_to_float(usage), 1))
+                    cpu_cores.append(round(_to_float(usage) or 0.0, 1))
 
-        ram_percent = _to_float(_get(ram_data, "usage", "percent"))
-        ram_used = _to_float(_get(ram_data, "used"))
-        ram_total = _to_float(_get(ram_data, "total"), 1024.0)
-        if ram_total > 100_000:  # bytes/KB normalization
+        ram_percent = _to_float(_get(ram_data, "usage", "percent")) or 0.0
+        ram_used = _to_float(_get(ram_data, "used")) or 0.0
+        ram_total = _to_float(_get(ram_data, "total"), 1024.0) or 1024.0
+        if ram_total > 10_000_000:  # bytes -> MB
+            ram_total = round(ram_total / (1024.0 * 1024.0), 1)
+            ram_used = round(ram_used / (1024.0 * 1024.0), 1)
+        elif ram_total > 10_000:  # KB -> MB
             ram_total = round(ram_total / 1024.0, 1)
             ram_used = round(ram_used / 1024.0, 1)
         if ram_percent == 0 and ram_total > 0 and ram_used > 0:
@@ -274,19 +321,13 @@ class RouterService:
         temp_2g = _to_float(_get(temp_data, "2ghz", "2g"), None) if _get(temp_data, "2ghz", "2g") is not None else ssh_extras.get("temp_2g")
         temp_5g = _to_float(_get(temp_data, "5ghz", "5g"), None) if _get(temp_data, "5ghz", "5g") is not None else ssh_extras.get("temp_5g")
 
-        # WAN & Speeds (bytes/s or bits/s -> Mbps)
-        rx_mbps, tx_mbps = self._extract_wan_speeds(net_data, wan_data)
-        wan_ip = str(_get(wan_data, "ip", "wan_ip", "ipaddr", default="—"))
-        wan_gw = str(_get(wan_data, "gateway", "wan_gateway", default="—"))
-        wan_connected = bool(_get(wan_data, "status", "connected", "state", default=wan_ip not in ("—", "0.0.0.0", "")))
-        dns_raw = _get(wan_data, "dns", default=[])
-        dns_list = [str(x) for x in dns_raw] if isinstance(dns_raw, (list, tuple)) else ([str(dns_raw)] if dns_raw else [])
+        # WAN & Speeds
+        wan_info = self._extract_wan_info(wan_data, net_data)
 
         # Identity / Firmware / Uptime
         model = str(_get(self._identity, "model", default=self.config.router_model or "RT-AX88U"))
-        fw_ver = str(
-            _get(fw_data, "current", "version", default=_get(self._identity, "firmware", default="—"))
-        )
+        fw_raw = _get(fw_data, "current", "version", default=_get(self._identity, "firmware", default="—"))
+        fw_ver = str(fw_raw) if fw_raw is not None else "—"
         merlin_ext = ssh_extras.get("extendno") or ""
         merlin_build = f"{fw_ver} {merlin_ext}".strip() if merlin_ext else fw_ver
 
@@ -307,12 +348,23 @@ class RouterService:
         wlans = self._extract_wlans(wlan_data, gwlan_data, clients)
         vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
-        port_forwards = self._extract_port_forwards(pf_data)
+
+        port_forwards = ssh_extras.get("port_forwards") or self._extract_port_forwards(pf_data)
+        settings_bundle: RouterSettingsBundle = ssh_extras.get("settings") or RouterSettingsBundle(
+            loaded_via_ssh=False,
+            ssh_error=ssh_status.error,
+        )
+        if settings_bundle.security.ddns_hostname:
+            wan_info.ddns_host = settings_bundle.security.ddns_hostname
+
+        hostname = settings_bundle.system_config.hostname if settings_bundle.loaded_via_ssh else str(
+            _get(self._identity, "product_id", "model", default=model)
+        )
 
         point = TelemetryPoint(
             timestamp=now.isoformat(),
-            rx_mbps=rx_mbps,
-            tx_mbps=tx_mbps,
+            rx_mbps=wan_info.rx_mbps,
+            tx_mbps=wan_info.tx_mbps,
             cpu_percent=round(cpu_total, 1),
             ram_percent=round(ram_percent, 1),
             temp_cpu=temp_cpu,
@@ -335,7 +387,7 @@ class RouterService:
             ),
             system=SystemMetrics(
                 model=model,
-                hostname=str(_get(self._identity, "product_id", "model", default=model)),
+                hostname=hostname,
                 firmware=fw_ver,
                 merlin_build=merlin_build,
                 uptime_seconds=uptime_sec,
@@ -350,15 +402,7 @@ class RouterService:
                 temp_5g=temp_5g,
                 led_enabled=led_enabled,
             ),
-            wan=WanInfo(
-                connected=wan_connected,
-                ip=wan_ip,
-                gateway=wan_gw,
-                dns=dns_list,
-                connection_type=str(_get(wan_data, "proto", "type", default="DHCP")),
-                rx_mbps=rx_mbps,
-                tx_mbps=tx_mbps,
-            ),
+            wan=wan_info,
             telemetry=list(self._history),
             clients=clients,
             wlans=wlans,
@@ -366,59 +410,136 @@ class RouterService:
             mesh_nodes=mesh_nodes,
             port_forwards=port_forwards,
             ssh=ssh_status,
+            settings=settings_bundle,
         )
 
-    def _extract_wan_speeds(self, net_data: Any, wan_data: Any) -> tuple[float, float]:
-        rx_speed = 0.0
-        tx_speed = 0.0
+    def _extract_wan_info(self, wan_data: Any, net_data: Any) -> WanInfo:
+        # Unwrap nested WAN unit (0 / "0" / "main" / "wan0")
+        wan_entry = _unwrap_first(wan_data, 0, "0", "main", "wan0", "wan")
+        if hasattr(wan_entry, "main") and getattr(wan_entry, "main") is not None:
+            wan_entry = getattr(wan_entry, "main")
+
+        # Network interface totals & live speeds
+        net_wan = None
         if isinstance(net_data, dict):
-            wan_entry = net_data.get("wan") or net_data.get("WAN") or net_data.get("internet") or net_data
-            rx_speed = _to_float(_get(wan_entry, "rx_speed", "download", "rx"))
-            tx_speed = _to_float(_get(wan_entry, "tx_speed", "upload", "tx"))
-        if rx_speed == 0.0 and wan_data is not None:
-            rx_speed = _to_float(_get(wan_data, "rx_speed", "download"))
-            tx_speed = _to_float(_get(wan_data, "tx_speed", "upload"))
-        # Convert bytes/s (typical in asusrouter) -> Mbps
-        if rx_speed > 10_000:
-            rx_speed = (rx_speed * 8) / 1_000_000
-        if tx_speed > 10_000:
-            tx_speed = (tx_speed * 8) / 1_000_000
-        return round(rx_speed, 2), round(tx_speed, 2)
+            if "interfaces" in net_data and isinstance(net_data["interfaces"], dict):
+                net_wan = _unwrap_first(net_data["interfaces"], "wan", "WAN", "wan0", "internet")
+            else:
+                net_wan = _unwrap_first(net_data, "wan", "WAN", "wan0", "internet")
+
+        rx_raw = _to_float(_get(net_wan, "rx_speed", "download", default=_get(wan_entry, "rx_speed", "download")), 0.0) or 0.0
+        tx_raw = _to_float(_get(net_wan, "tx_speed", "upload", default=_get(wan_entry, "tx_speed", "upload")), 0.0) or 0.0
+
+        # asusrouter reports speeds in bits/s or bytes/s; normalize to Mbps
+        rx_mbps = round((rx_raw * 8) / 1_000_000, 2) if rx_raw > 100 else round(rx_raw, 2)
+        tx_mbps = round((tx_raw * 8) / 1_000_000, 2) if tx_raw > 100 else round(tx_raw, 2)
+
+        total_rx_bytes = _to_float(_get(net_wan, "rx", "rx_bytes", "total_rx"), 0.0) or 0.0
+        total_tx_bytes = _to_float(_get(net_wan, "tx", "tx_bytes", "total_tx"), 0.0) or 0.0
+        total_rx_gb = round(total_rx_bytes / (1024 ** 3), 2) if total_rx_bytes > 10000 else round(total_rx_bytes, 2)
+        total_tx_gb = round(total_tx_bytes / (1024 ** 3), 2) if total_tx_bytes > 10000 else round(total_tx_bytes, 2)
+
+        wan_ip = str(
+            _get(wan_entry, "ip_address", "ip", "wan_ip", "ipaddr", default=_get(net_data, "wan_ip", default="—"))
+        )
+        wan_gw = str(_get(wan_entry, "gateway", "wan_gateway", default=_get(net_data, "wan_gateway", default="—")))
+        dns_raw = _get(wan_entry, "dns", default=_get(net_data, "dns", default=[]))
+        if isinstance(dns_raw, str):
+            dns_list = [d.strip() for d in dns_raw.replace(",", " ").split() if d.strip()]
+        elif isinstance(dns_raw, (list, tuple)):
+            dns_list = [str(x) for x in dns_raw if x]
+        else:
+            dns_list = []
+
+        state_raw = _get(wan_entry, "state", "status", "connected")
+        state_str = str(state_raw).lower() if state_raw is not None else ""
+        wan_connected = (
+            state_raw is True
+            or state_raw == 1
+            or "connect" in state_str
+            or "up" in state_str
+            or _is_valid_ipv4(wan_ip)
+            or rx_mbps > 0
+            or tx_mbps > 0
+        )
+
+        proto = str(_get(wan_entry, "ip_method", "proto", "type", default="DHCP"))
+        return WanInfo(
+            connected=wan_connected,
+            ip=wan_ip if wan_ip else "—",
+            gateway=wan_gw if wan_gw else "—",
+            dns=dns_list,
+            connection_type=proto,
+            rx_mbps=rx_mbps,
+            tx_mbps=tx_mbps,
+            total_rx_gb=total_rx_gb,
+            total_tx_gb=total_tx_gb,
+        )
 
     def _extract_clients(self, clients_data: Any) -> list[ClientDevice]:
         items: list[ClientDevice] = []
         if not isinstance(clients_data, dict):
             return items
         for mac, raw in clients_data.items():
-            conn_raw = str(_get(raw, "connection_type", "type", default="")).lower()
-            if "5" in conn_raw:
-                ctype = "5GHz"
-            elif "6" in conn_raw:
-                ctype = "6GHz"
-            elif "2" in conn_raw or "wl" in conn_raw:
-                ctype = "2.4GHz"
-            elif "wired" in conn_raw or "lan" in conn_raw or "eth" in conn_raw:
+            desc = _get(raw, "description")
+            conn_info = _get(raw, "connection")
+
+            # Determine connection type from conn_info.type, class name, or top-level fields
+            raw_type = _get(
+                conn_info,
+                "type",
+                "connection_type",
+                "interface",
+                default=_get(raw, "connection_type", "type", default=""),
+            )
+            type_hint = f"{raw_type} {type(conn_info).__name__ if conn_info else ''}".lower()
+
+            if "wired" in type_hint or "lan" in type_hint or "eth" in type_hint:
                 ctype = "wired"
+            elif "6g" in type_hint or "6ghz" in type_hint or "wlan_6g" in type_hint:
+                ctype = "6GHz"
+            elif "5g" in type_hint or "5ghz" in type_hint or "wlan_5g" in type_hint or "ac" in type_hint:
+                ctype = "5GHz"
+            elif "2g" in type_hint or "2.4" in type_hint or "wlan_2g" in type_hint or "wlan" in type_hint:
+                ctype = "2.4GHz"
             else:
                 ctype = "unknown"
 
-            desc = _get(raw, "description")
-            conn_info = _get(raw, "connection")
+            rssi = _to_int(_get(conn_info, "rssi", default=_get(raw, "rssi")))
+            if ctype == "unknown" and rssi is not None:
+                ctype = "5GHz" if rssi > -62 else "2.4GHz"
+
+            tx_rate = _to_float(_get(conn_info, "tx_rate", default=_get(raw, "tx_rate")), None)
+            rx_rate = _to_float(_get(conn_info, "rx_rate", default=_get(raw, "rx_rate")), None)
+
+            # Optional per-client live throughput if reported
+            c_rx_raw = _to_float(_get(conn_info, "rx_speed", default=_get(raw, "rx_speed")), 0.0) or 0.0
+            c_tx_raw = _to_float(_get(conn_info, "tx_speed", default=_get(raw, "tx_speed")), 0.0) or 0.0
+            c_rx_mbps = round((c_rx_raw * 8) / 1_000_000, 2) if c_rx_raw > 100 else round(c_rx_raw, 2)
+            c_tx_mbps = round((c_tx_raw * 8) / 1_000_000, 2) if c_tx_raw > 100 else round(c_tx_raw, 2)
+
+            state_raw = _get(raw, "state", "online")
+            online_raw = _get(conn_info, "online", default=state_raw)
+            if online_raw is None:
+                online = True
+            elif isinstance(online_raw, bool):
+                online = online_raw
+            else:
+                online = "connect" in str(online_raw).lower() or "online" in str(online_raw).lower() or str(online_raw) == "1"
+
             items.append(
                 ClientDevice(
                     mac=str(mac).upper(),
                     name=str(_get(desc, "name", default=_get(raw, "name", "nickName", default=mac))),
                     ip=str(_get(conn_info, "ip_address", default=_get(raw, "ip", "ip_address", default="—"))),
-                    connection_type=ctype,
+                    connection_type=ctype,  # type: ignore[arg-type]
                     node_mac=_get(conn_info, "node", default=_get(raw, "node")),
-                    rssi=_to_int(_get(conn_info, "rssi", default=_get(raw, "rssi"))),
-                    tx_rate_mbps=_to_float(_get(conn_info, "tx_rate", default=_get(raw, "tx_rate")), None)
-                    if _get(conn_info, "tx_rate", default=_get(raw, "tx_rate")) is not None
-                    else None,
-                    rx_rate_mbps=_to_float(_get(conn_info, "rx_rate", default=_get(raw, "rx_rate")), None)
-                    if _get(conn_info, "rx_rate", default=_get(raw, "rx_rate")) is not None
-                    else None,
-                    online=bool(_get(conn_info, "online", default=_get(raw, "online", default=True))),
+                    rssi=rssi,
+                    tx_rate_mbps=tx_rate,
+                    rx_rate_mbps=rx_rate,
+                    rx_mbps=c_rx_mbps,
+                    tx_mbps=c_tx_mbps,
+                    online=online,
                     blocked=bool(_get(raw, "internet_state", default=True) is False),
                     vendor=_get(desc, "vendor", default=_get(raw, "vendor")),
                     guest=bool(_get(conn_info, "guest", default=False)),
@@ -436,12 +557,17 @@ class RouterService:
                 continue
             for key, raw in source.items():
                 key_str = str(key).lower()
-                band = "5GHz" if "5" in key_str else ("6GHz" if "6" in key_str else "2.4GHz")
+                if "5" in key_str or "wl1" in key_str or "ac" in key_str:
+                    band = "5GHz"
+                elif "6" in key_str or "wl2" in key_str:
+                    band = "6GHz"
+                else:
+                    band = "2.4GHz"
                 ssid = str(_get(raw, "ssid", default=f"ASUS_{band}"))
                 items.append(
                     WlanNetwork(
                         id=f"{'g_' if is_guest else ''}{key_str}",
-                        band=band,
+                        band=band,  # type: ignore[arg-type]
                         slot=_to_int(_get(raw, "id", "slot"), 0) or 0,
                         ssid=ssid,
                         enabled=bool(_get(raw, "enabled", "state", "radio", default=True)),
@@ -455,9 +581,7 @@ class RouterService:
                 )
         return items
 
-    def _extract_vpns(
-        self, ovpn_c: Any, ovpn_s: Any, wg_c: Any, wg_s: Any
-    ) -> list[VpnItem]:
+    def _extract_vpns(self, ovpn_c: Any, ovpn_s: Any, wg_c: Any, wg_s: Any) -> list[VpnItem]:
         items: list[VpnItem] = []
         mapping = [
             (ovpn_c, "openvpn_client", "ovpnc", "OpenVPN Client"),
@@ -494,10 +618,16 @@ class RouterService:
             for mac, raw in mesh_data.items():
                 mac_up = str(mac).upper()
                 is_main = bool(_get(raw, "is_main", "main", default=len(nodes) == 0))
+                raw_name = str(_get(raw, "alias", "name", default="")).strip()
+                if not raw_name or MAC_LIKE_RE.match(raw_name):
+                    display_name = f"{_get(raw, 'model', default=model)} ({'Hoofdrouter' if is_main else 'AiMesh Node'})"
+                else:
+                    display_name = raw_name
+
                 nodes.append(
                     MeshNode(
                         mac=mac_up,
-                        name=str(_get(raw, "alias", "name", default=model if is_main else f"Node {mac_up[-5:]}")),
+                        name=display_name,
                         model=str(_get(raw, "model", default=model)),
                         ip=str(_get(raw, "ip", default=self.config.router_host if is_main else "—")),
                         firmware=str(_get(raw, "firmware", default=fw_ver)),
@@ -505,21 +635,25 @@ class RouterService:
                         online=bool(_get(raw, "online", default=True)),
                         backhaul_type=str(_get(raw, "type", "backhaul", default="Root WAN" if is_main else "AiMesh")),
                         rssi=_to_int(_get(raw, "rssi")),
-                        clients_count=sum(1 for c in clients if (c.node_mac or "").upper() == mac_up),
+                        clients_count=sum(
+                            1
+                            for c in clients
+                            if c.online and ((c.node_mac or "").upper() == mac_up or (is_main and not c.node_mac))
+                        ),
                     )
                 )
         if not nodes:
             nodes.append(
                 MeshNode(
                     mac="ROUTER-MAIN",
-                    name="Hoofdrouter",
+                    name=f"{model} (Hoofdrouter)",
                     model=model,
                     ip=self.config.router_host,
                     firmware=fw_ver,
                     is_main=True,
                     online=True,
                     backhaul_type="Root WAN",
-                    clients_count=len(clients),
+                    clients_count=sum(1 for c in clients if c.online),
                 )
             )
         return nodes
@@ -580,6 +714,38 @@ class RouterService:
             raise RuntimeError("Zet LAN-only SSH aan in App-configuratie om Merlin syslog te bekijken.")
         return await self.ssh.get_syslog(lines=lines)
 
+    async def get_diagnostics(self) -> dict:
+        if self.is_demo_mode:
+            return {"mode": "demo", "message": "Demo-modus actief"}
+        router = await self._ensure_connected()
+        wan_raw = await self._fetch_domain(router, "WAN")
+        net_raw = await self._fetch_domain(router, "NETWORK")
+        clients_raw = await self._fetch_domain(router, "CLIENTS")
+        sample_client = None
+        if isinstance(clients_raw, dict) and clients_raw:
+            k, v = next(iter(clients_raw.items()))
+            sample_client = {
+                "mac": str(k),
+                "type": type(v).__name__,
+                "attrs": {a: str(getattr(v, a)) for a in dir(v) if not a.startswith("_") and not callable(getattr(v, a))},
+                "connection_attrs": (
+                    {
+                        a: str(getattr(v.connection, a))
+                        for a in dir(v.connection)
+                        if not a.startswith("_") and not callable(getattr(v.connection, a))
+                    }
+                    if hasattr(v, "connection") and v.connection is not None
+                    else None
+                ),
+            }
+        return {
+            "wan_raw": repr(wan_raw)[:1000],
+            "net_raw": repr(net_raw)[:1000],
+            "sample_client": sample_client,
+        }
+
+    # --- Actions (note: NO duplicate identity=... passed to router.async_set_state!) ---
+
     async def set_led(self, enabled: bool) -> ActionResponse:
         if self.is_demo_mode:
             self.demo.led_enabled = enabled
@@ -590,7 +756,7 @@ class RouterService:
 
         router = await self._ensure_connected()
         state = AsusLED.ON if enabled else AsusLED.OFF
-        await router.async_set_state(state, identity=self._identity)
+        await router.async_set_state(state)
         await self.refresh_once()
         return ActionResponse(ok=True, message=f"Router LEDs {'aan' if enabled else 'uit'}")
 
@@ -605,8 +771,17 @@ class RouterService:
         router = await self._ensure_connected()
         from asusrouter.modules.wlan import AsusWLAN
 
-        state = AsusWLAN.ON if enabled else AsusWLAN.OFF
-        await router.async_set_state(state, id=wlan_id.replace("g_", ""), identity=self._identity)
+        # Handle AsusWLAN enum or string ids cleanly
+        clean_id = wlan_id.replace("g_", "")
+        target = None
+        for member in AsusWLAN:
+            if str(member.value).lower() == clean_id.lower() or member.name.lower() == clean_id.lower():
+                target = member
+                break
+        if target is not None:
+            await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=target)
+        else:
+            await router.async_set_state(AsusWLAN.ON if enabled else AsusWLAN.OFF, id=clean_id)
         await self.refresh_once()
         return ActionResponse(ok=True, message=f"Wi-Fi {wlan_id} bijgewerkt")
 
@@ -642,7 +817,7 @@ class RouterService:
         else:
             raise ValueError(f"Onbekend VPN-type: {vpn_id}")
 
-        await router.async_set_state(state, id=unit, identity=self._identity)
+        await router.async_set_state(state, id=unit)
         await self.refresh_once()
         return ActionResponse(ok=True, message=f"VPN {vpn_id} {'ingeschakeld' if enabled else 'uitgeschakeld'}")
 
@@ -671,7 +846,6 @@ class RouterService:
         await router.async_set_state(
             AsusParentalControl.SET if hasattr(AsusParentalControl, "SET") else AsusParentalControl.ADD,
             rule=rule,
-            identity=self._identity,
         )
         await self.refresh_once()
         return ActionResponse(ok=True, message=f"Internet voor {mac} {'gepauzeerd' if blocked else 'hervat'}")
@@ -712,8 +886,8 @@ class RouterService:
         }
         target = enum_map.get(service)
         if target is None:
-            raise RuntimeError(f"Service '{service}' herstarten vereist SSH of ondersteuning in asusrouter.")
-        await router.async_set_state(target, identity=self._identity)
+            raise RuntimeError(f"Service '{service}' herstarten vereist SSH.")
+        await router.async_set_state(target)
         return ActionResponse(ok=True, message=f"Service '{service}' herstart")
 
     async def reboot_router(self) -> ActionResponse:
@@ -723,5 +897,140 @@ class RouterService:
         from asusrouter.modules.system import AsusSystem
 
         router = await self._ensure_connected()
-        await router.async_set_state(AsusSystem.REBOOT, identity=self._identity)
+        await router.async_set_state(AsusSystem.REBOOT)
         return ActionResponse(ok=True, message="RT-AX88U wordt nu opnieuw opgestart...")
+
+    # --- Full Router Settings (via LAN-only SSH NVRAM or Demo) ---
+
+    async def update_dhcp_dns(self, req: DhcpDnsUpdateRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            d = self.demo.settings.dhcp_dns
+            d.dhcp_enabled = req.dhcp_enabled
+            d.dhcp_start = req.dhcp_start
+            d.dhcp_end = req.dhcp_end
+            d.dhcp_lease = req.dhcp_lease
+            d.lan_domain = req.lan_domain
+            d.lan_dns1 = req.lan_dns1
+            d.lan_dns2 = req.lan_dns2
+            d.wan_dns_auto = req.wan_dns_auto
+            d.wan_dns1 = req.wan_dns1
+            d.wan_dns2 = req.wan_dns2
+            d.dot_enabled = req.dot_enabled
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="DHCP & DNS instellingen opgeslagen (demo)")
+
+        await self.ssh.update_dhcp_dns(req)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message="DHCP & DNS opgeslagen en dnsmasq herstart")
+
+    async def add_static_lease(self, mac: str, ip: str, name: str) -> ActionResponse:
+        if self.is_demo_mode:
+            leases = [l for l in self.demo.settings.dhcp_dns.static_leases if l.mac != mac.upper()]
+            leases.append(DhcpStaticLease(mac=mac.upper(), ip=ip, name=name))
+            self.demo.settings.dhcp_dns.static_leases = leases
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Statisch IP {ip} gereserveerd (demo)")
+
+        await self.ssh.add_static_lease(mac, ip, name)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message=f"Statisch DHCP IP {ip} opgeslagen")
+
+    async def delete_static_lease(self, mac: str) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.settings.dhcp_dns.static_leases = [
+                l for l in self.demo.settings.dhcp_dns.static_leases if l.mac != mac.upper()
+            ]
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="Statische reservering verwijderd (demo)")
+
+        await self.ssh.delete_static_lease(mac)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message="Statische reservering verwijderd")
+
+    async def add_port_forward(self, req: PortForwardAddRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.port_forwards.append(
+                PortForwardRule(
+                    name=req.name,
+                    protocol=req.protocol,
+                    external_port=req.external_port,
+                    internal_ip=req.internal_ip,
+                    internal_port=req.internal_port,
+                    enabled=True,
+                )
+            )
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Port forward '{req.name}' toegevoegd (demo)")
+
+        await self.ssh.add_port_forward(req)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message=f"Port forward '{req.name}' opgeslagen en firewall herstart")
+
+    async def delete_port_forward(self, index: int) -> ActionResponse:
+        if self.is_demo_mode:
+            if 0 <= index < len(self.demo.port_forwards):
+                self.demo.port_forwards.pop(index)
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="Port forward verwijderd (demo)")
+
+        await self.ssh.delete_port_forward(index)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message="Port forward verwijderd")
+
+    async def update_security(self, req: SecurityUpdateRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            s = self.demo.settings.security
+            s.firewall_enabled = req.firewall_enabled
+            s.dos_protection = req.dos_protection
+            s.wan_ping_respond = req.wan_ping_respond
+            s.upnp_enabled = req.upnp_enabled
+            s.wan_web_access = req.wan_web_access
+            s.port_forwarding_enabled = req.port_forwarding_enabled
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="Firewall & beveiliging bijgewerkt (demo)")
+
+        await self.ssh.update_security(req)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message="Firewall & beveiliging opgeslagen")
+
+    async def update_wlan_config(self, req: WlanEditRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            for w in self.demo.wlans:
+                if w.id == req.id:
+                    w.ssid = req.ssid
+                    if req.password:
+                        w.password = req.password
+                    w.hidden = req.hidden
+                    if req.channel is not None:
+                        w.channel = req.channel
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Wi-Fi '{req.ssid}' bijgewerkt (demo)")
+
+        await self.ssh.update_wlan_config(req.id, req.ssid, req.password, req.hidden, req.channel)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message=f"Wi-Fi '{req.ssid}' opgeslagen (draadloos herstart)")
+
+    async def update_system_config(self, req: SystemConfigUpdateRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.settings.system_config.hostname = req.hostname
+            self.demo.settings.system_config.ntp_server = req.ntp_server
+            self.demo.settings.system_config.reboot_schedule_enabled = req.reboot_schedule_enabled
+            self.demo.settings.system_config.smart_connect = req.smart_connect
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="Systeeminstellingen opgeslagen (demo)")
+
+        await self.ssh.update_system_config(req)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message="Systeeminstellingen opgeslagen")
+
+    async def rename_client(self, mac: str, name: str) -> ActionResponse:
+        if self.is_demo_mode:
+            for c in self.demo.clients:
+                if c.mac.upper() == mac.upper():
+                    c.name = name
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Apparaat hernoemd naar {name} (demo)")
+
+        await self.ssh.rename_client(mac, name)
+        await self.refresh_once()
+        return ActionResponse(ok=True, message=f"Apparaatnaam opgeslagen als {name}")

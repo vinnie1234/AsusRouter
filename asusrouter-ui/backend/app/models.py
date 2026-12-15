@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -125,6 +125,65 @@ class VpnDirectorRule(BaseModel):
     iface: str = "OVPN1"
 
 
+class DhcpStaticLease(BaseModel):
+    mac: str
+    ip: str
+    name: str = ""
+
+
+class DhcpDnsSettings(BaseModel):
+    dhcp_enabled: bool = True
+    dhcp_start: str = "192.168.50.2"
+    dhcp_end: str = "192.168.50.254"
+    dhcp_lease: int = 86400
+    lan_ip: str = "192.168.50.1"
+    lan_netmask: str = "255.255.255.0"
+    lan_domain: str = ""
+    lan_dns1: str = ""
+    lan_dns2: str = ""
+    wan_dns_auto: bool = True
+    wan_dns1: str = ""
+    wan_dns2: str = ""
+    dot_enabled: bool = False
+    static_leases: list[DhcpStaticLease] = Field(default_factory=list)
+
+
+class SecuritySettings(BaseModel):
+    firewall_enabled: bool = True
+    dos_protection: bool = True
+    wan_ping_respond: bool = False
+    upnp_enabled: bool = False
+    wan_web_access: bool = False
+    ddns_enabled: bool = False
+    ddns_hostname: str = ""
+    port_forwarding_enabled: bool = True
+
+
+class SystemConfigSettings(BaseModel):
+    hostname: str = "RT-AX88U"
+    ntp_server: str = "pool.ntp.org"
+    reboot_schedule_enabled: bool = False
+    smart_connect: bool = False
+
+
+class StorageVolume(BaseModel):
+    mount: str
+    filesystem: str
+    size: str
+    used: str
+    available: str
+    use_percent: str
+
+
+class RouterSettingsBundle(BaseModel):
+    loaded_via_ssh: bool = False
+    ssh_error: str | None = None
+    dhcp_dns: DhcpDnsSettings = Field(default_factory=DhcpDnsSettings)
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
+    system_config: SystemConfigSettings = Field(default_factory=SystemConfigSettings)
+    storage: list[StorageVolume] = Field(default_factory=list)
+
+
 class FirmwareStatus(BaseModel):
     model: str = "RT-AX88U"
     current_version: str = "—"
@@ -171,6 +230,7 @@ class RouterSnapshot(BaseModel):
     mesh_nodes: list[MeshNode] = Field(default_factory=list)
     port_forwards: list[PortForwardRule] = Field(default_factory=list)
     ssh: SshStatus = Field(default_factory=SshStatus)
+    settings: RouterSettingsBundle = Field(default_factory=RouterSettingsBundle)
 
 
 class LedActionRequest(BaseModel):
@@ -180,6 +240,14 @@ class LedActionRequest(BaseModel):
 class WlanActionRequest(BaseModel):
     id: str
     enabled: bool
+
+
+class WlanEditRequest(BaseModel):
+    id: str
+    ssid: str
+    password: str | None = None
+    hidden: bool = False
+    channel: int | None = None
 
 
 class VpnActionRequest(BaseModel):
@@ -192,6 +260,11 @@ class ClientBlockRequest(BaseModel):
     blocked: bool
 
 
+class ClientRenameRequest(BaseModel):
+    mac: str
+    name: str
+
+
 class WolRequest(BaseModel):
     mac: str
 
@@ -200,6 +273,59 @@ class ServiceRestartRequest(BaseModel):
     service: Literal["wireless", "firewall", "httpd", "dnsmasq", "wan"]
 
 
+class DhcpDnsUpdateRequest(BaseModel):
+    dhcp_enabled: bool
+    dhcp_start: str
+    dhcp_end: str
+    dhcp_lease: int = Field(ge=60, le=604800)
+    lan_domain: str = ""
+    lan_dns1: str = ""
+    lan_dns2: str = ""
+    wan_dns_auto: bool = True
+    wan_dns1: str = ""
+    wan_dns2: str = ""
+    dot_enabled: bool = False
+
+
+class StaticLeaseRequest(BaseModel):
+    mac: str
+    ip: str
+    name: str = ""
+
+
+class StaticLeaseDeleteRequest(BaseModel):
+    mac: str
+
+
+class PortForwardAddRequest(BaseModel):
+    name: str
+    protocol: Literal["TCP", "UDP", "BOTH"] = "TCP"
+    external_port: str
+    internal_ip: str
+    internal_port: str
+
+
+class PortForwardDeleteRequest(BaseModel):
+    index: int = Field(ge=0)
+
+
+class SecurityUpdateRequest(BaseModel):
+    firewall_enabled: bool
+    dos_protection: bool
+    wan_ping_respond: bool
+    upnp_enabled: bool
+    wan_web_access: bool
+    port_forwarding_enabled: bool
+
+
+class SystemConfigUpdateRequest(BaseModel):
+    hostname: str
+    ntp_server: str
+    reboot_schedule_enabled: bool
+    smart_connect: bool
+
+
 class ActionResponse(BaseModel):
     ok: bool
     message: str
+    details: Any = None

@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bug,
   CheckCircle2,
   Cpu,
   Download,
   ExternalLink,
+  HardDrive,
   KeyRound,
   RefreshCw,
   RotateCcw,
+  Save,
   ShieldAlert,
+  SlidersHorizontal,
   Terminal,
   Thermometer,
 } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Card } from '../components/UiPrimitives';
+import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
 import type { FirmwareStatus, RouterSnapshot } from '../types';
 
 export function SystemView({
@@ -23,6 +27,7 @@ export function SystemView({
   onCheckFirmware,
   onRestartService,
   onReboot,
+  onSaveSystemConfig,
 }: {
   snapshot: RouterSnapshot;
   firmware: FirmwareStatus | null;
@@ -30,13 +35,27 @@ export function SystemView({
   onCheckFirmware: () => void;
   onRestartService: (service: 'wireless' | 'firewall' | 'httpd' | 'dnsmasq' | 'wan') => void;
   onReboot: () => void;
+  onSaveSystemConfig: (payload: {
+    hostname: string;
+    ntp_server: string;
+    reboot_schedule_enabled: boolean;
+    smart_connect: boolean;
+  }) => void;
 }) {
-  const { system, ssh, connection } = snapshot;
+  const { system, ssh, connection, settings } = snapshot;
+  const sshReady = settings.loaded_via_ssh || connection.mode === 'demo';
+
   const [logs, setLogs] = useState<string[]>([]);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logFilter, setLogFilter] = useState('');
   const [confirmReboot, setConfirmReboot] = useState(false);
+  const [sysForm, setSysForm] = useState(settings.system_config);
+  const [diagJson, setDiagJson] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSysForm(settings.system_config);
+  }, [settings]);
 
   const loadLogs = async () => {
     setLogsLoading(true);
@@ -55,6 +74,15 @@ export function SystemView({
     loadLogs();
   }, [connection.mode, ssh.connected]);
 
+  const loadDiagnostics = async () => {
+    try {
+      const data = await api.getDiagnostics();
+      setDiagJson(JSON.stringify(data, null, 2));
+    } catch (err) {
+      setDiagJson(err instanceof Error ? err.message : 'Diagnose mislukt');
+    }
+  };
+
   const filteredLogs = logFilter.trim()
     ? logs.filter((l) => l.toLowerCase().includes(logFilter.toLowerCase()))
     : logs;
@@ -69,7 +97,7 @@ export function SystemView({
 
   return (
     <div className="space-y-5">
-      {/* Firmware Update Checker (RT-AX88U Asuswrt-Merlin) */}
+      {/* Firmware Update Checker */}
       <Card className="p-5">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
           <div>
@@ -133,7 +161,7 @@ export function SystemView({
         </div>
 
         <div className="mt-4 rounded-xl border border-slate-800/80 bg-slate-900/60 p-3 text-xs text-slate-400">
-          <strong className="text-slate-200">Veilige update-flow:</strong> Asuswrt-Merlin ondersteunt bewust geen automatische remote flash via API/SSH. Download hierboven de officiële <code className="text-sky-300">.zip</code>, pak de <code className="text-sky-300">.w</code>/<code className="text-sky-300">.trx</code> uit en upload die via de knop <em>Open Firmware Upgrade</em>.
+          <strong className="text-slate-200">Veilige update-flow:</strong> Asuswrt-Merlin ondersteunt bewust geen automatische remote flash via API/SSH. Download hierboven de officiële <code className="text-sky-300">.zip</code>, pak de <code className="text-sky-300">.w</code>/<code className="text-sky-300">.trx</code> uit en upload die via <em>Open Firmware Upgrade</em>.
         </div>
 
         {firmware?.release_notes && (
@@ -146,6 +174,69 @@ export function SystemView({
             </pre>
           </details>
         )}
+      </Card>
+
+      {/* Router System Settings */}
+      <Card className="p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="h-4 w-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-white">Router Systeeminstellingen</h3>
+          </div>
+          <button
+            type="button"
+            disabled={!sshReady || busyKey === 'sys-config'}
+            onClick={() => onSaveSystemConfig(sysForm)}
+            className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
+          >
+            <Save className="h-3.5 w-3.5" /> Opslaan
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+          <label className="block rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2">
+            <span className="text-[11px] text-slate-400">Router Hostnaam</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              value={sysForm.hostname}
+              onChange={(e) => setSysForm({ ...sysForm, hostname: e.target.value })}
+              className="mt-0.5 w-full bg-transparent text-sm text-white focus:outline-none"
+            />
+          </label>
+          <label className="block rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2">
+            <span className="text-[11px] text-slate-400">NTP Tijdserver</span>
+            <input
+              type="text"
+              disabled={!sshReady}
+              value={sysForm.ntp_server}
+              onChange={(e) => setSysForm({ ...sysForm, ntp_server: e.target.value })}
+              className="mt-0.5 w-full bg-transparent text-sm text-white focus:outline-none"
+            />
+          </label>
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div>
+              <div className="text-xs font-medium text-white">Smart Connect</div>
+              <div className="text-[11px] text-slate-400">2.4 & 5 GHz auto-sturing</div>
+            </div>
+            <ToggleSwitch
+              checked={sysForm.smart_connect}
+              disabled={!sshReady}
+              onChange={(v) => setSysForm({ ...sysForm, smart_connect: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div>
+              <div className="text-xs font-medium text-white">Reboot Schema</div>
+              <div className="text-[11px] text-slate-400">Geplande herstart</div>
+            </div>
+            <ToggleSwitch
+              checked={sysForm.reboot_schedule_enabled}
+              disabled={!sshReady}
+              onChange={(v) => setSysForm({ ...sysForm, reboot_schedule_enabled: v })}
+            />
+          </div>
+        </div>
       </Card>
 
       {/* Hardware & Thermal + Services */}
@@ -197,6 +288,24 @@ export function SystemView({
               ))}
             </div>
           )}
+
+          {settings.storage.length > 0 && (
+            <div className="mt-4 border-t border-slate-800/80 pt-3">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <HardDrive className="h-3.5 w-3.5 text-slate-400" /> Opslag & JFFS
+              </div>
+              <div className="space-y-1.5 text-xs">
+                {settings.storage.map((vol) => (
+                  <div key={vol.mount} className="flex justify-between text-slate-400">
+                    <span className="font-mono text-slate-200">{vol.mount}</span>
+                    <span className="tabular-nums">
+                      {vol.used} / {vol.size} ({vol.use_percent})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </Card>
 
         <Card className="p-5">
@@ -222,7 +331,7 @@ export function SystemView({
             ))}
           </div>
 
-          <div className="mt-4 border-t border-slate-800/80 pt-4">
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-800/80 pt-4">
             <button
               type="button"
               onClick={() => setConfirmReboot(true)}
@@ -231,11 +340,26 @@ export function SystemView({
               <AlertTriangle className="h-4 w-4" />
               RT-AX88U Opnieuw Opstarten
             </button>
+
+            <button
+              type="button"
+              onClick={loadDiagnostics}
+              className="cursor-pointer inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-300 hover:border-sky-500/40"
+            >
+              <Bug className="h-4 w-4" />
+              API Diagnose
+            </button>
           </div>
+
+          {diagJson && (
+            <pre className="mt-3 max-h-48 overflow-auto rounded-xl border border-slate-800 bg-[#07090D] p-3 font-mono text-[11px] text-slate-300">
+              {diagJson}
+            </pre>
+          )}
         </Card>
       </div>
 
-      {/* Live Syslog (LAN-only SSH) */}
+      {/* Live Syslog */}
       <Card className="p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -296,13 +420,10 @@ export function SystemView({
             Ga op je RT-AX88U naar <strong className="text-slate-200">Administration → System → SSH Daemon</strong>.
           </li>
           <li>
-            Zet <strong className="text-emerald-300">Enable SSH</strong> op <code className="text-sky-300">LAN only</code> (nooit WAN!) en <strong className="text-slate-200">Allow SSH Port Forwarding</strong> op <code className="text-sky-300">No</code>.
+            Zet <strong className="text-emerald-300">Enable SSH</strong> op <code className="text-sky-300">LAN only</code> (nooit WAN!) en vul je SSH-poort (bijv. <code className="text-sky-300">51111</code>) in.
           </li>
           <li>
-            Genereer een Ed25519-sleutel in PowerShell: <code className="rounded bg-slate-900 px-1.5 py-0.5 text-sky-300">ssh-keygen -t ed25519</code>
-          </li>
-          <li>
-            Plak de <code className="text-slate-200">.pub</code> sleutel in de router en zet <code className="text-slate-200">Allow SSH password login</code> op <code className="text-sky-300">No</code>. Plak de private key in de Home Assistant App-instellingen.
+            Zet in Home Assistant App-configuratie <code className="text-sky-300">ssh_enabled: true</code> en <code className="text-sky-300">ssh_port: 51111</code>.
           </li>
         </ol>
       </Card>

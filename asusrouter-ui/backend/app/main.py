@@ -11,12 +11,21 @@ from .config import load_config
 from .models import (
     ActionResponse,
     ClientBlockRequest,
+    ClientRenameRequest,
+    DhcpDnsUpdateRequest,
     FirmwareStatus,
     LedActionRequest,
+    PortForwardAddRequest,
+    PortForwardDeleteRequest,
     RouterSnapshot,
+    SecurityUpdateRequest,
     ServiceRestartRequest,
+    StaticLeaseDeleteRequest,
+    StaticLeaseRequest,
+    SystemConfigUpdateRequest,
     VpnActionRequest,
     WlanActionRequest,
+    WlanEditRequest,
     WolRequest,
 )
 from .router_service import RouterService
@@ -37,7 +46,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="ASUS Router Studio",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -56,6 +65,14 @@ async def get_snapshot(refresh: bool = Query(default=False)) -> RouterSnapshot:
     if refresh:
         return await router_service.refresh_once()
     return await router_service.get_snapshot()
+
+
+@app.get("/api/diagnostics")
+async def get_diagnostics() -> dict:
+    try:
+        return await router_service.get_diagnostics()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/firmware", response_model=FirmwareStatus)
@@ -93,6 +110,14 @@ async def action_wlan(payload: WlanActionRequest) -> ActionResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/actions/wlan-edit", response_model=ActionResponse)
+async def action_wlan_edit(payload: WlanEditRequest) -> ActionResponse:
+    try:
+        return await router_service.update_wlan_config(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/actions/vpn", response_model=ActionResponse)
 async def action_vpn(payload: VpnActionRequest) -> ActionResponse:
     try:
@@ -105,6 +130,14 @@ async def action_vpn(payload: VpnActionRequest) -> ActionResponse:
 async def action_client_block(payload: ClientBlockRequest) -> ActionResponse:
     try:
         return await router_service.set_client_block(payload.mac, payload.blocked)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/client-rename", response_model=ActionResponse)
+async def action_client_rename(payload: ClientRenameRequest) -> ActionResponse:
+    try:
+        return await router_service.rename_client(payload.mac, payload.name)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -129,6 +162,62 @@ async def action_service_restart(payload: ServiceRestartRequest) -> ActionRespon
 async def action_reboot() -> ActionResponse:
     try:
         return await router_service.reboot_router()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/dhcp-dns", response_model=ActionResponse)
+async def settings_dhcp_dns(payload: DhcpDnsUpdateRequest) -> ActionResponse:
+    try:
+        return await router_service.update_dhcp_dns(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/static-lease", response_model=ActionResponse)
+async def settings_static_lease_add(payload: StaticLeaseRequest) -> ActionResponse:
+    try:
+        return await router_service.add_static_lease(payload.mac, payload.ip, payload.name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/static-lease/delete", response_model=ActionResponse)
+async def settings_static_lease_delete(payload: StaticLeaseDeleteRequest) -> ActionResponse:
+    try:
+        return await router_service.delete_static_lease(payload.mac)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/port-forward", response_model=ActionResponse)
+async def settings_port_forward_add(payload: PortForwardAddRequest) -> ActionResponse:
+    try:
+        return await router_service.add_port_forward(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/port-forward/delete", response_model=ActionResponse)
+async def settings_port_forward_delete(payload: PortForwardDeleteRequest) -> ActionResponse:
+    try:
+        return await router_service.delete_port_forward(payload.index)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/security", response_model=ActionResponse)
+async def settings_security(payload: SecurityUpdateRequest) -> ActionResponse:
+    try:
+        return await router_service.update_security(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/system", response_model=ActionResponse)
+async def settings_system(payload: SystemConfigUpdateRequest) -> ActionResponse:
+    try:
+        return await router_service.update_system_config(payload)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

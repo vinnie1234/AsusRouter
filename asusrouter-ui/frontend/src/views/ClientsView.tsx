@@ -3,6 +3,8 @@ import {
   Ban,
   Cable,
   Laptop,
+  Pencil,
+  Pin,
   Power,
   Search,
   Smartphone,
@@ -16,7 +18,7 @@ type FilterType = 'all' | 'wired' | '5GHz' | '2.4GHz' | 'guest' | 'blocked';
 
 function DeviceIcon({ client }: { client: ClientDevice }) {
   const lower = `${client.name} ${client.vendor ?? ''}`.toLowerCase();
-  if (lower.includes('iphone') || lower.includes('phone') || lower.includes('ipad')) {
+  if (lower.includes('iphone') || lower.includes('phone') || lower.includes('ipad') || lower.includes('a54')) {
     return <Smartphone className="h-4 w-4 text-sky-400" />;
   }
   if (lower.includes('tv') || lower.includes('oled') || lower.includes('sonos')) {
@@ -30,17 +32,26 @@ function DeviceIcon({ client }: { client: ClientDevice }) {
 
 export function ClientsView({
   clients,
+  sshReady,
   busyKey,
   onToggleBlock,
   onWakeOnLan,
+  onRenameClient,
+  onReserveIp,
 }: {
   clients: ClientDevice[];
+  sshReady: boolean;
   busyKey: string | null;
   onToggleBlock: (mac: string, blocked: boolean) => void;
   onWakeOnLan: (mac: string) => void;
+  onRenameClient: (mac: string, name: string) => void;
+  onReserveIp: (mac: string, ip: string, name: string) => void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterType>('all');
+  const [editing, setEditing] = useState<ClientDevice | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editIp, setEditIp] = useState('');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -69,6 +80,12 @@ export function ClientsView({
     { id: 'guest', label: 'Gasten' },
     { id: 'blocked', label: 'Geblokkeerd' },
   ];
+
+  const openEdit = (c: ClientDevice) => {
+    setEditing(c);
+    setEditName(c.name);
+    setEditIp(c.ip !== '—' ? c.ip : '');
+  };
 
   return (
     <div className="space-y-4">
@@ -113,7 +130,7 @@ export function ClientsView({
                 <th className="px-4 py-3.5">IP / MAC</th>
                 <th className="px-4 py-3.5">Verbinding</th>
                 <th className="px-4 py-3.5">Signaal / Link</th>
-                <th className="px-4 py-3.5 text-right">Verkeer</th>
+                <th className="px-4 py-3.5 text-right">Status / Snelheid</th>
                 <th className="px-5 py-3.5 text-right">Acties</th>
               </tr>
             </thead>
@@ -146,6 +163,8 @@ export function ClientsView({
                       <Badge tone="emerald">
                         <Cable className="h-3 w-3" /> Bekabeld
                       </Badge>
+                    ) : client.connection_type === 'unknown' ? (
+                      <Badge tone="neutral">{client.online ? 'Online' : 'Offline'}</Badge>
                     ) : (
                       <Badge tone={client.connection_type === '5GHz' ? 'sky' : 'amber'}>
                         <Wifi className="h-3 w-3" /> {client.connection_type}
@@ -169,11 +188,27 @@ export function ClientsView({
                     )}
                   </td>
                   <td className="px-4 py-3.5 text-right tabular-nums text-xs">
-                    <div className="text-sky-300">↓ {client.rx_mbps.toFixed(1)} Mbps</div>
-                    <div className="text-slate-500">↑ {client.tx_mbps.toFixed(1)} Mbps</div>
+                    {client.rx_mbps > 0 || client.tx_mbps > 0 ? (
+                      <>
+                        <div className="text-sky-300">↓ {client.rx_mbps.toFixed(1)} Mbps</div>
+                        <div className="text-slate-500">↑ {client.tx_mbps.toFixed(1)} Mbps</div>
+                      </>
+                    ) : (
+                      <Badge tone={client.online ? 'emerald' : 'neutral'}>
+                        {client.online ? 'Online' : 'Offline'}
+                      </Badge>
+                    )}
                   </td>
                   <td className="px-5 py-3.5 text-right">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(client)}
+                        title="Naam & Vast IP instellen"
+                        className="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-800/70 p-1.5 text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         disabled={busyKey === `wol-${client.mac}`}
@@ -226,10 +261,15 @@ export function ClientsView({
               </Badge>
             </div>
             <div className="mt-3 flex items-center justify-between border-t border-slate-800/70 pt-3">
-              <div className="tabular-nums text-xs text-slate-400">
-                ↓ {client.rx_mbps.toFixed(1)} · ↑ {client.tx_mbps.toFixed(1)} Mbps
-              </div>
+              <SignalBars rssi={client.rssi} />
               <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => openEdit(client)}
+                  className="cursor-pointer rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300"
+                >
+                  Bewerk
+                </button>
                 <button
                   type="button"
                   onClick={() => onWakeOnLan(client.mac)}
@@ -249,6 +289,84 @@ export function ClientsView({
           </Card>
         ))}
       </div>
+
+      {/* Client Settings Modal */}
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => setEditing(null)}
+        >
+          <Card className="w-full max-w-md p-6">
+            <div onClick={(e) => e.stopPropagation()} className="space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-white">Apparaat instellen</h3>
+                <p className="tabular-nums text-xs text-slate-400">{editing.mac}</p>
+              </div>
+
+              {!sshReady && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  Zet LAN-only SSH aan in App-configuratie om naam & vast DHCP IP op te slaan.
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs text-slate-400">Apparaatnaam</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!sshReady}
+                    onClick={() => {
+                      onRenameClient(editing.mac, editName);
+                      setEditing(null);
+                    }}
+                    className="cursor-pointer rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    Hernoem
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-400">Vast DHCP IP reserveren</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="text"
+                    value={editIp}
+                    onChange={(e) => setEditIp(e.target.value)}
+                    placeholder="192.168.50.x"
+                    className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 tabular-nums text-sm text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!sshReady || !editIp}
+                    onClick={() => {
+                      onReserveIp(editing.mac, editIp, editName);
+                      setEditing(null);
+                    }}
+                    className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    <Pin className="h-3.5 w-3.5" /> Vast IP
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="w-full cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2 text-xs font-medium text-slate-200"
+              >
+                Sluiten
+              </button>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

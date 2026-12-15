@@ -77,7 +77,7 @@ export interface WlanNetwork {
 
 export interface VpnItem {
   id: string;
-  unit: number;
+  unit: intOrNum;
   kind: 'openvpn_client' | 'openvpn_server' | 'wireguard_client' | 'wireguard_server';
   name: string;
   enabled: boolean;
@@ -88,6 +88,8 @@ export interface VpnItem {
   tx_mbps: number;
   description: string | null;
 }
+
+type intOrNum = number;
 
 export interface MeshNode {
   mac: string;
@@ -117,6 +119,65 @@ export interface VpnDirectorRule {
   local_ip: string;
   remote_ip: string;
   iface: string;
+}
+
+export interface DhcpStaticLease {
+  mac: string;
+  ip: string;
+  name: string;
+}
+
+export interface DhcpDnsSettings {
+  dhcp_enabled: boolean;
+  dhcp_start: string;
+  dhcp_end: string;
+  dhcp_lease: number;
+  lan_ip: string;
+  lan_netmask: string;
+  lan_domain: string;
+  lan_dns1: string;
+  lan_dns2: string;
+  wan_dns_auto: boolean;
+  wan_dns1: string;
+  wan_dns2: string;
+  dot_enabled: boolean;
+  static_leases: DhcpStaticLease[];
+}
+
+export interface SecuritySettings {
+  firewall_enabled: boolean;
+  dos_protection: boolean;
+  wan_ping_respond: boolean;
+  upnp_enabled: boolean;
+  wan_web_access: boolean;
+  ddns_enabled: boolean;
+  ddns_hostname: string;
+  port_forwarding_enabled: boolean;
+}
+
+export interface SystemConfigSettings {
+  hostname: string;
+  ntp_server: string;
+  reboot_schedule_enabled: boolean;
+  smart_connect: boolean;
+}
+
+export interface StorageVolume {
+  mount: string;
+  filesystem: string;
+  size: string;
+  used: string;
+  available: string;
+  use_percent: string;
+}
+
+export interface RouterSettingsBundle {
+  loaded_via_ssh: boolean;
+  ssh_error: string | null;
+  dhcp_dns: DhcpDnsSettings;
+  security: SecuritySettings;
+  system_config: SystemConfigSettings;
+  storage: StorageVolume[];
 }
 
 export interface FirmwareStatus {
@@ -165,9 +226,11 @@ export interface RouterSnapshot {
   mesh_nodes: MeshNode[];
   port_forwards: PortForwardRule[];
   ssh: SshStatus;
+  settings: RouterSettingsBundle;
 }
 
 export interface ActionResponse {
   ok: boolean;
   message: string;
+  details?: unknown;
 }

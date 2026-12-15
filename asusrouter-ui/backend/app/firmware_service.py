@@ -10,27 +10,30 @@ import httpx
 from .models import FirmwareStatus
 
 
-VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:_\d+)?)")
+VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)*(?:_\d+)?)")
 
 
 def _parse_version_tuple(ver: str | None) -> tuple[int, ...]:
+    """Normalize ASUS/Merlin versions like '3.0.0.4.388.13_2', '3004.388.13_2', '388.13_2'."""
     if not ver:
         return ()
     m = VERSION_RE.search(ver)
     if not m:
         return ()
     token = m.group(1)
-    parts = re.split(r"[._]", token)
-    nums: list[int] = []
-    for p in parts:
-        try:
-            nums.append(int(p))
-        except ValueError:
-            pass
-    # Normalize 388.8_4 vs 3004.388.8_4
-    if nums and nums[0] in (386, 388):
-        nums = [3004, *nums]
-    return tuple(nums)
+    parts = [int(p) for p in re.split(r"[._]", token) if p.isdigit()]
+    if not parts:
+        return ()
+
+    # Canonicalize 3.0.0.4.X -> [3004, X], 3.0.0.6.X -> [3006, X]
+    if len(parts) >= 5 and parts[0] == 3 and parts[1] == 0 and parts[2] == 0 and parts[3] in (4, 6):
+        parts = [3000 + parts[3], *parts[4:]]
+    elif parts[0] in (384, 386, 388):
+        parts = [3004, *parts]
+    elif parts[0] == 102:
+        parts = [3006, *parts]
+
+    return tuple(parts)
 
 
 def _is_newer(latest: str | None, current: str | None) -> bool:
@@ -102,7 +105,6 @@ class FirmwareService:
                     candidates.sort(key=lambda x: x[0], reverse=True)
                     _, latest_version, download_url = candidates[0]
 
-                # Also fetch latest GitHub release notes summary if available
                 try:
                     gh_resp = await client.get(
                         "https://api.github.com/repos/RMerl/asuswrt-merlin.ng/releases/latest",
