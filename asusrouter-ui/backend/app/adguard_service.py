@@ -136,19 +136,26 @@ class AdGuardService:
                     ingress_entry = f"/{ingress_entry}"
                 await self._ensure_ingress_session(client, token)
                 candidates.append((f"http://supervisor/core{ingress_entry}", True))
+                candidates.append((f"http://172.30.32.1:8123{ingress_entry}", True))
                 candidates.append((f"http://homeassistant:8123{ingress_entry}", True))
             if ip_addr and ingress_port:
                 candidates.append((f"http://{ip_addr}:{ingress_port}", False))
             if ingress_port:
                 candidates.append((f"http://127.0.0.1:{ingress_port}", False))
+                candidates.append((f"http://172.30.32.1:{ingress_port}", False))
 
+            probe_errors: list[str] = []
             for base_url, needs_ingress in candidates:
-                probe = await self._get_json(client, base_url, "/control/status", needs_ingress)
-                if probe is not None:
-                    self._cached_base_url = base_url
-                    self._cached_is_ingress = needs_ingress
-                    return base_url, needs_ingress
-            self._last_resolve_error = f"AdGuard Home ({slug}) draait maar API reageert niet via Ingress/poort."
+                try:
+                    probe, status_code = await self._probe_status(client, base_url, needs_ingress)
+                    if probe is not None:
+                        self._cached_base_url = base_url
+                        self._cached_is_ingress = needs_ingress
+                        return base_url, needs_ingress
+                    probe_errors.append(f"{base_url} -> HTTP {status_code}")
+                except Exception as probe_exc:
+                    probe_errors.append(f"{base_url} -> {type(probe_exc).__name__}: {probe_exc}")
+            self._last_resolve_error = "AdGuard probes mislukt: " + " | ".join(probe_errors[:4])
         except Exception as exc:
             self._last_resolve_error = f"AdGuard lookup fout: {exc}"
             return None, False
@@ -173,12 +180,12 @@ class AdGuardService:
             return None
         return None
 
-    def _auth_kwargs(self, is_ingress: bool) -> dict[str, Any]:
+    def _auth_kwargs(self, is_ingress: bool, cookie_only: bool = False) -> dict[str, Any]:
         headers: dict[str, str] = {}
         kwargs: dict[str, Any] = {}
         token = os.getenv("SUPERVISOR_TOKEN", "").strip()
         if is_ingress:
-            if token:
+            if token and not cookie_only:
                 headers["Authorization"] = f"Bearer {token}"
             if self._ingress_session:
                 headers["Cookie"] = f"ingress_session={self._ingress_session}"
@@ -187,6 +194,26 @@ class AdGuardService:
         if headers:
             kwargs["headers"] = headers
         return kwargs
+
+    async def _probe_status(
+        self,
+        client: httpx.AsyncClient,
+        base: str,
+        is_ingress: bool,
+    ) -> tuple[dict[str, Any] | None, int]:
+        url = f"{base}/control/status"
+        resp = await client.get(url, **self._auth_kwargs(is_ingress))
+        if is_ingress and resp.status_code in (401, 403):
+            resp2 = await client.get(url, **self._auth_kwargs(True, cookie_only=True))
+            if resp2.status_code == 200:
+                resp = resp2
+        if resp.status_code != 200:
+            return None, resp.status_code
+        try:
+            data = resp.json()
+            return (data if isinstance(data, dict) else None), resp.status_code
+        except Exception:
+            return None, resp.status_code
 
     async def _get_json(
         self,
@@ -198,10 +225,14 @@ class AdGuardService:
         url = f"{base}{path}"
         resp = await client.get(url, **self._auth_kwargs(is_ingress))
         if is_ingress and resp.status_code in (401, 403):
-            token = os.getenv("SUPERVISOR_TOKEN", "").strip()
-            self._ingress_session = None
-            if token and await self._ensure_ingress_session(client, token):
-                resp = await client.get(url, **self._auth_kwargs(is_ingress))
+            resp_cookie = await client.get(url, **self._auth_kwargs(True, cookie_only=True))
+            if resp_cookie.status_code == 200:
+                resp = resp_cookie
+            else:
+                token = os.getenv("SUPERVISOR_TOKEN", "").strip()
+                self._ingress_session = None
+                if token and await self._ensure_ingress_session(client, token):
+                    resp = await client.get(url, **self._auth_kwargs(is_ingress))
         if resp.status_code != 200:
             return None
         try:
@@ -220,6 +251,9 @@ class AdGuardService:
         url = f"{base}{path}"
         resp = await client.post(url, json=payload, **self._auth_kwargs(is_ingress))
         if is_ingress and resp.status_code in (401, 403):
+            resp_cookie = await client.post(url, json=payload, **self._auth_kwargs(True, cookie_only=True))
+            if 200 <= resp_cookie.status_code < 300:
+                return True
             token = os.getenv("SUPERVISOR_TOKEN", "").strip()
             self._ingress_session = None
             if token and await self._ensure_ingress_session(client, token):
