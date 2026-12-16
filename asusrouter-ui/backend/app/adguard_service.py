@@ -22,6 +22,7 @@ class AdGuardService:
         self._cached_base_url: str | None = None
         self._cached_is_ingress: bool = False
         self._ingress_session: str | None = None
+        self._last_resolve_error: str | None = None
 
     async def get_summary(self) -> AdGuardSummary:
         if self.config.effective_demo_mode:
@@ -33,7 +34,7 @@ class AdGuardService:
                 if not base:
                     return AdGuardSummary(
                         available=False,
-                        error="AdGuard Home add-on niet gevonden in Home Assistant.",
+                        error=self._last_resolve_error or "AdGuard Home add-on niet gevonden in Home Assistant.",
                     )
 
                 status = await self._get_json(client, base, "/control/status", is_ingress)
@@ -77,6 +78,7 @@ class AdGuardService:
         self._ingress_session = None
 
     async def _resolve_target(self, client: httpx.AsyncClient) -> tuple[str | None, bool]:
+        self._last_resolve_error = None
         if self.config.adguard_url.strip():
             return self.config.adguard_url.strip().rstrip("/"), False
 
@@ -85,29 +87,43 @@ class AdGuardService:
 
         token = os.getenv("SUPERVISOR_TOKEN", "").strip()
         if not token:
+            self._last_resolve_error = "Geen SUPERVISOR_TOKEN beschikbaar en adguard_url is leeg."
             return None, False
 
         sup_headers = {"Authorization": f"Bearer {token}"}
         try:
+            slug: str | None = None
             addons_resp = await client.get("http://supervisor/addons", headers=sup_headers)
-            if addons_resp.status_code != 200:
-                return None, False
-            addons = addons_resp.json().get("data", {}).get("addons", [])
-            match = next(
-                (
-                    a
-                    for a in addons
-                    if "adguard" in str(a.get("slug", "")).lower()
-                    or "adguard" in str(a.get("name", "")).lower()
-                ),
-                None,
-            )
-            if not match:
+            if addons_resp.status_code == 200:
+                addons = addons_resp.json().get("data", {}).get("addons", [])
+                match = next(
+                    (
+                        a
+                        for a in addons
+                        if "adguard" in str(a.get("slug", "")).lower()
+                        or "adguard" in str(a.get("name", "")).lower()
+                    ),
+                    None,
+                )
+                if match:
+                    slug = str(match["slug"])
+            else:
+                direct_info = await client.get("http://supervisor/addons/a0d7b954_adguard/info", headers=sup_headers)
+                if direct_info.status_code == 200:
+                    slug = "a0d7b954_adguard"
+                else:
+                    self._last_resolve_error = (
+                        f"Supervisor /addons gaf HTTP {addons_resp.status_code}."
+                    )
+                    return None, False
+
+            if not slug:
+                self._last_resolve_error = "AdGuard Home add-on niet gevonden in Home Assistant."
                 return None, False
 
-            slug = match["slug"]
             info_resp = await client.get(f"http://supervisor/addons/{slug}/info", headers=sup_headers)
             if info_resp.status_code != 200:
+                self._last_resolve_error = f"Supervisor info voor {slug} gaf HTTP {info_resp.status_code}."
                 return None, False
             info = info_resp.json().get("data", {})
             ingress_entry = str(info.get("ingress_entry") or "").rstrip("/")
@@ -132,7 +148,9 @@ class AdGuardService:
                     self._cached_base_url = base_url
                     self._cached_is_ingress = needs_ingress
                     return base_url, needs_ingress
-        except Exception:
+            self._last_resolve_error = f"AdGuard Home ({slug}) draait maar API reageert niet via Ingress/poort."
+        except Exception as exc:
+            self._last_resolve_error = f"AdGuard lookup fout: {exc}"
             return None, False
 
         return None, False
