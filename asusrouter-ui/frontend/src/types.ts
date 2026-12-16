@@ -485,6 +485,7 @@ export interface AdGuardSummary {
   protection_enabled: boolean;
   safebrowsing_enabled: boolean;
   version: string;
+  ingress_entry?: string | null;
   total_queries: number;
   blocked_filtering: number;
   blocked_safebrowsing: number;

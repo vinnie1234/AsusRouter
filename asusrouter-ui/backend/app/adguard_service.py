@@ -23,6 +23,7 @@ class AdGuardService:
         self._cached_is_ingress: bool = False
         self._ingress_session: str | None = None
         self._last_resolve_error: str | None = None
+        self._discovered_ingress_entry: str | None = None
 
     async def get_summary(self) -> AdGuardSummary:
         if self.config.effective_demo_mode:
@@ -34,6 +35,7 @@ class AdGuardService:
                 if not base:
                     return AdGuardSummary(
                         available=False,
+                        ingress_entry=self._discovered_ingress_entry,
                         error=self._last_resolve_error or "AdGuard Home add-on niet gevonden in Home Assistant.",
                     )
 
@@ -42,6 +44,7 @@ class AdGuardService:
                     self._invalidate_cache()
                     return AdGuardSummary(
                         available=False,
+                        ingress_entry=self._discovered_ingress_entry,
                         error="AdGuard Home API is tijdelijk niet bereikbaar.",
                     )
 
@@ -52,10 +55,16 @@ class AdGuardService:
                     client, base, "/control/querylog?limit=25&response_status=blocked", is_ingress
                 ) or {}
 
-                return self._build_summary(status, stats, filtering, safebrowsing, querylog)
+                summary = self._build_summary(status, stats, filtering, safebrowsing, querylog)
+                summary.ingress_entry = self._discovered_ingress_entry
+                return summary
         except Exception as exc:
             self._invalidate_cache()
-            return AdGuardSummary(available=False, error=str(exc))
+            return AdGuardSummary(
+                available=False,
+                ingress_entry=self._discovered_ingress_entry,
+                error=str(exc),
+            )
 
     async def set_protection(self, enabled: bool) -> AdGuardSummary:
         async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5), verify=False) as client:
@@ -134,6 +143,7 @@ class AdGuardService:
             if ingress_entry:
                 if not ingress_entry.startswith("/"):
                     ingress_entry = f"/{ingress_entry}"
+                self._discovered_ingress_entry = ingress_entry
                 await self._ensure_ingress_session(client, token)
                 candidates.append((f"http://supervisor/core{ingress_entry}", True))
                 candidates.append((f"http://172.30.32.1:8123{ingress_entry}", True))

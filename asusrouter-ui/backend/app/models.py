@@ -487,6 +487,7 @@ class AdGuardSummary(BaseModel):
     protection_enabled: bool = False
     safebrowsing_enabled: bool = False
     version: str = ""
+    ingress_entry: str | None = None
     total_queries: int = 0
     blocked_filtering: int = 0
     blocked_safebrowsing: int = 0

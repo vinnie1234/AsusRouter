@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRightLeft,
@@ -14,10 +14,11 @@ import {
   Shield,
   Wifi,
 } from 'lucide-react';
+import { fetchAdGuardViaIngress, toggleAdGuardViaIngress } from './adguardClient';
 import { api } from './api';
 import { ClientDetailDrawer } from './components/ClientDetailDrawer';
 import { Badge } from './components/UiPrimitives';
-import type { FirmwareStatus, RouterSnapshot } from './types';
+import type { AdGuardSummary, FirmwareStatus, RouterSnapshot } from './types';
 import { ClientsView, type ClientFilterType } from './views/ClientsView';
 import { DashboardView } from './views/DashboardView';
 import { FirewallView } from './views/FirewallView';
@@ -61,6 +62,9 @@ export default function App() {
   const [firmware, setFirmware] = useState<FirmwareStatus | null>(null);
   const [streamState, setStreamState] = useState<'ws' | 'sse' | 'reconnecting'>('reconnecting');
   const [selectedClientMac, setSelectedClientMac] = useState<string | null>(null);
+  const [browserAdguard, setBrowserAdguard] = useState<AdGuardSummary | null>(null);
+  const clientsRef = useRef(snapshot?.clients ?? []);
+  clientsRef.current = snapshot?.clients ?? [];
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
@@ -126,7 +130,52 @@ export default function App() {
     }
   };
 
-  if (!snapshot) {
+  const adgIngressEntry = snapshot?.security_overview?.adguard?.ingress_entry ?? null;
+  const adgBackendAvailable = Boolean(snapshot?.security_overview?.adguard?.available);
+  const isLiveMode = snapshot?.connection.mode === 'live';
+
+  useEffect(() => {
+    if (!isLiveMode || adgBackendAvailable || !adgIngressEntry) {
+      if (adgBackendAvailable) setBrowserAdguard(null);
+      return;
+    }
+    if (!window.location.pathname.includes('/api/hassio_ingress/')) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncAdguard = async () => {
+      try {
+        const res = await fetchAdGuardViaIngress(adgIngressEntry, clientsRef.current);
+        if (!cancelled) setBrowserAdguard(res);
+      } catch {
+        // Keep backend status message if Ingress session isn't active
+      }
+    };
+
+    void syncAdguard();
+    const timer = window.setInterval(() => void syncAdguard(), 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isLiveMode, adgBackendAvailable, adgIngressEntry]);
+
+  const effectiveSnapshot = useMemo(() => {
+    if (!snapshot) return null;
+    if (snapshot.security_overview.adguard.available || !browserAdguard?.available) {
+      return snapshot;
+    }
+    return {
+      ...snapshot,
+      security_overview: {
+        ...snapshot.security_overview,
+        adguard: browserAdguard,
+      },
+    };
+  }, [snapshot, browserAdguard]);
+
+  if (!snapshot || !effectiveSnapshot) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#090C12] p-6 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
@@ -347,7 +396,7 @@ export default function App() {
           <main className="flex-1 p-4 sm:p-6">
             {tab === 'dashboard' && (
               <DashboardView
-                snapshot={snapshot}
+                snapshot={effectiveSnapshot}
                 firmware={firmware}
                 busyKey={busyKey}
                 onToggleLed={(enabled) => runAction('led', () => api.setLed(enabled))}
@@ -460,7 +509,7 @@ export default function App() {
             )}
             {tab === 'firewall' && (
               <FirewallView
-                snapshot={snapshot}
+                snapshot={effectiveSnapshot}
                 busyKey={busyKey}
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
@@ -469,7 +518,18 @@ export default function App() {
                   runAction('fw-log', () => api.setFirewallLogging(enabled))
                 }
                 onToggleAdGuard={(enabled) =>
-                  runAction('adguard', () => api.setAdGuardProtection(enabled))
+                  runAction('adguard', async () => {
+                    if (snapshot.security_overview.adguard.available || !adgIngressEntry) {
+                      return api.setAdGuardProtection(enabled);
+                    }
+                    await toggleAdGuardViaIngress(adgIngressEntry, enabled);
+                    const updated = await fetchAdGuardViaIngress(adgIngressEntry, snapshot.clients);
+                    setBrowserAdguard(updated);
+                    return {
+                      ok: true,
+                      message: `AdGuard Home ${enabled ? 'ingeschakeld' : 'gepauzeerd'}.`,
+                    };
+                  })
                 }
               />
             )}
