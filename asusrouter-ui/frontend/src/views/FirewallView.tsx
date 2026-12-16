@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ExternalLink,
   Flame,
   Globe,
   Laptop,
@@ -14,6 +15,11 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  fetchClientAdGuardViaIngress,
+  getDemoClientAdGuardReport,
+  type ClientAdGuardReport,
+} from '../adguardClient';
 import type { RouterSnapshot } from '../types';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
 
@@ -30,6 +36,7 @@ interface FirewallViewProps {
   }) => void;
   onToggleFirewallLogging: (enabled: boolean) => void;
   onToggleAdGuard: (enabled: boolean) => void;
+  onSelectClient?: (mac: string) => void;
 }
 
 function formatBytesCompact(bytes: number): string {
@@ -67,6 +74,7 @@ export function FirewallView({
   onSaveSecurity,
   onToggleFirewallLogging,
   onToggleAdGuard,
+  onSelectClient,
 }: FirewallViewProps) {
   const sec = snapshot.settings.security;
   const ov = snapshot.security_overview;
@@ -79,6 +87,81 @@ export function FirewallView({
   const [upnp, setUpnp] = useState(sec.upnp_enabled);
   const [wanWeb, setWanWeb] = useState(sec.wan_web_access);
   const [pfEnabled, setPfEnabled] = useState(sec.port_forwarding_enabled);
+
+  const deviceOptions = useMemo(() => {
+    const map = new Map<string, { ip: string; name: string; mac?: string; queries?: number }>();
+    for (const c of adg.top_clients) {
+      if (c.ip) {
+        map.set(c.ip, { ip: c.ip, name: c.name || c.ip, queries: c.queries });
+      }
+    }
+    for (const cl of snapshot.clients) {
+      if (!cl.ip || cl.ip === '—') continue;
+      const prev = map.get(cl.ip);
+      map.set(cl.ip, {
+        ip: cl.ip,
+        name: cl.name || prev?.name || cl.ip,
+        mac: cl.mac,
+        queries: prev?.queries,
+      });
+    }
+    return Array.from(map.values());
+  }, [adg.top_clients, snapshot.clients]);
+
+  const [selectedIp, setSelectedIp] = useState<string>('');
+  const [deviceReport, setDeviceReport] = useState<ClientAdGuardReport | null>(null);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [deviceBlockedOnly, setDeviceBlockedOnly] = useState(false);
+
+  useEffect(() => {
+    if (!selectedIp && deviceOptions.length > 0) {
+      setSelectedIp(deviceOptions[0].ip);
+    }
+  }, [selectedIp, deviceOptions]);
+
+  useEffect(() => {
+    if (!adg.available || !selectedIp) {
+      setDeviceReport(null);
+      return;
+    }
+    if (snapshot.connection.mode === 'demo') {
+      setDeviceReport(getDemoClientAdGuardReport(selectedIp));
+      setDeviceError(null);
+      return;
+    }
+    const entry = adg.ingress_entry;
+    if (!entry || !window.location.pathname.includes('/api/hassio_ingress/')) {
+      setDeviceError(
+        'Open ASUS Router Studio via Home Assistant om live per-apparaat logs uit AdGuard op te halen.'
+      );
+      return;
+    }
+
+    let cancelled = false;
+    const loadDevice = async () => {
+      try {
+        const res = await fetchClientAdGuardViaIngress(entry, selectedIp);
+        if (!cancelled) {
+          setDeviceReport(res);
+          setDeviceError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDeviceError(
+            err instanceof Error ? err.message : 'Apparaat-logs ophalen mislukt.'
+          );
+        }
+      }
+    };
+    void loadDevice();
+    const timer = window.setInterval(() => void loadDevice(), 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [adg.available, adg.ingress_entry, selectedIp, snapshot.connection.mode]);
+
+  const selectedDeviceOption = deviceOptions.find((d) => d.ip === selectedIp);
 
   useEffect(() => {
     setFwEnabled(sec.firewall_enabled);
@@ -406,21 +489,31 @@ export function FirewallView({
 
           {/* Top Protected Clients */}
           <Card className="p-5 xl:col-span-4">
-            <div className="mb-3 flex items-center gap-2">
-              <Laptop className="h-4 w-4 text-emerald-400" />
-              <h3 className="text-sm font-semibold text-white">
-                Top Beschermde Apparaten
-              </h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Laptop className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-white">
+                  Top Beschermde Apparaten
+                </h3>
+              </div>
+              <span className="text-[10px] text-slate-500">Klik voor details</span>
             </div>
             {adg.top_clients.length > 0 ? (
               <div className="space-y-2">
                 {adg.top_clients.slice(0, 7).map((cl) => {
                   const pct =
                     cl.queries > 0 ? ((cl.blocked / cl.queries) * 100).toFixed(0) : '0';
+                  const active = selectedIp === cl.ip;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={`${cl.ip}-${cl.name}`}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs"
+                      onClick={() => setSelectedIp(cl.ip)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                        active
+                          ? 'border-sky-500/60 bg-sky-500/10'
+                          : 'border-slate-800/80 bg-slate-950/50 hover:border-slate-700'
+                      }`}
                     >
                       <div className="min-w-0">
                         <div className="truncate font-medium text-slate-200">
@@ -440,13 +533,170 @@ export function FirewallView({
                           </div>
                         )}
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-slate-500">
                 Wacht op DNS-verkeer van apparaten...
+              </div>
+            )}
+          </Card>
+
+          {/* Per-Device AdGuard DNS Inspector */}
+          <Card className="p-5 xl:col-span-12">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Laptop className="h-4 w-4 text-sky-400" />
+                <div>
+                  <h3 className="text-sm font-semibold text-white">
+                    Per Apparaat: DNS, Ads &amp; Trackers
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Bekijk exact welke domeinen en reclames één apparaat aanvraagt
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedIp}
+                  onChange={(e) => setSelectedIp(e.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                >
+                  {deviceOptions.map((d) => (
+                    <option key={d.ip} value={d.ip}>
+                      {d.name !== d.ip ? `${d.name} (${d.ip})` : d.ip}
+                      {d.queries ? ` — ${formatNumber(d.queries)} queries` : ''}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="flex gap-1 rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDeviceBlockedOnly(false)}
+                    className={`cursor-pointer rounded-lg px-2.5 py-1 ${
+                      !deviceBlockedOnly ? 'bg-sky-500 text-white' : 'text-slate-400'
+                    }`}
+                  >
+                    Alles
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceBlockedOnly(true)}
+                    className={`cursor-pointer rounded-lg px-2.5 py-1 ${
+                      deviceBlockedOnly ? 'bg-rose-500 text-white' : 'text-slate-400'
+                    }`}
+                  >
+                    Alleen Geblokkeerd
+                  </button>
+                </div>
+
+                {selectedDeviceOption?.mac && onSelectClient && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectClient(selectedDeviceOption.mac!)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
+                  >
+                    <span>Open Apparaatdetails</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {deviceError ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-400">
+                {deviceError}
+              </div>
+            ) : !deviceReport ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                DNS-log voor {selectedDeviceOption?.name || selectedIp} ophalen...
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 px-3.5 py-2.5">
+                    <div className="text-[11px] text-slate-400">Opgehaalde queries</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums text-white">
+                      {formatNumber(deviceReport.totalLoaded)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 px-3.5 py-2.5">
+                    <div className="text-[11px] text-rose-300">Geblokkeerde ads/trackers</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums text-rose-300">
+                      {formatNumber(deviceReport.blockedCount)} (
+                      {deviceReport.totalLoaded > 0
+                        ? Math.round((deviceReport.blockedCount / deviceReport.totalLoaded) * 100)
+                        : 0}
+                      %)
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5">
+                    <div className="text-[11px] text-emerald-300">Toegestane aanvragen</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums text-emerald-300">
+                      {formatNumber(deviceReport.allowedCount)}
+                    </div>
+                  </div>
+                </div>
+
+                {deviceReport.topBlockedDomains.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400">Meest geblokkeerd:</span>
+                    {deviceReport.topBlockedDomains.map((dom) => (
+                      <Badge key={dom.domain} tone="rose">
+                        {dom.domain} ({dom.count}×)
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                <div className="max-h-72 overflow-y-auto pr-1">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b border-slate-800 bg-[#111622] text-[10px] uppercase text-slate-500">
+                      <tr>
+                        <th className="pb-2">Tijd</th>
+                        <th className="pb-2">Domein</th>
+                        <th className="pb-2">Type / Regel</th>
+                        <th className="pb-2 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {deviceReport.logs
+                        .filter((log) => (!deviceBlockedOnly ? true : log.blocked))
+                        .slice(0, 100)
+                        .map((log, idx) => (
+                          <tr key={`${log.timestamp}-${log.domain}-${idx}`}>
+                            <td className="py-2 pr-2 tabular-nums text-[11px] text-slate-400">
+                              {formatShortTime(log.timestamp)}
+                            </td>
+                            <td className="max-w-[260px] truncate py-2 pr-2 font-mono text-[11px] text-slate-100">
+                              {log.domain}
+                            </td>
+                            <td className="max-w-[200px] truncate py-2 pr-2 text-[11px] text-slate-400">
+                              {log.queryType}
+                              {log.rule ? ` · ${log.rule}` : ''}
+                              {log.cached ? ' · Cache' : ''} · {log.elapsedMs}
+                            </td>
+                            <td className="py-2 text-right">
+                              <Badge tone={log.blocked ? 'rose' : 'emerald'}>
+                                {log.blocked ? 'Geblokkeerd' : 'Toegestaan'}
+                              </Badge>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                  {deviceReport.logs.filter((log) =>
+                    !deviceBlockedOnly ? true : log.blocked
+                  ).length === 0 && (
+                    <div className="py-6 text-center text-xs text-slate-500">
+                      Geen overeenkomende DNS-aanvragen voor dit apparaat gevonden.
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </Card>

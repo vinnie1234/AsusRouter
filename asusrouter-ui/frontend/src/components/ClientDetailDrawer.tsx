@@ -13,6 +13,11 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import {
+  fetchClientAdGuardViaIngress,
+  getDemoClientAdGuardReport,
+  type ClientAdGuardReport,
+} from '../adguardClient';
 import { api } from '../api';
 import { AreaChart } from './AreaChart';
 import { TimeRangePicker } from './TimeRangePicker';
@@ -30,6 +35,8 @@ export function ClientDetailDrawer({
   client,
   sshReady,
   busyKey,
+  adguardIngressEntry,
+  isDemoMode = false,
   onClose,
   onToggleBlock,
   onWakeOnLan,
@@ -39,6 +46,8 @@ export function ClientDetailDrawer({
   client: ClientDevice;
   sshReady: boolean;
   busyKey: string | null;
+  adguardIngressEntry?: string | null;
+  isDemoMode?: boolean;
   onClose: () => void;
   onToggleBlock: (mac: string, blocked: boolean) => void;
   onWakeOnLan: (mac: string) => void;
@@ -46,15 +55,58 @@ export function ClientDetailDrawer({
   onReserveIp: (mac: string, ip: string, name: string) => void;
 }) {
   const [live, setLive] = useState<ClientLiveDetail | null>(null);
-  const [subTab, setSubTab] = useState<'sessions' | 'destinations' | 'timeline'>('sessions');
+  const [subTab, setSubTab] = useState<'sessions' | 'destinations' | 'timeline' | 'adguard'>('sessions');
   const [range, setRange] = useState<TimeRangeKey>('24h');
   const [editName, setEditName] = useState(client.name);
   const [editIp, setEditIp] = useState(client.ip !== '—' ? client.ip : '');
+  const [dnsReport, setDnsReport] = useState<ClientAdGuardReport | null>(null);
+  const [dnsError, setDnsError] = useState<string | null>(null);
+  const [dnsBlockedOnly, setDnsBlockedOnly] = useState(false);
 
   useEffect(() => {
     setEditName(client.name);
     setEditIp(client.ip !== '—' ? client.ip : '');
+    setDnsReport(null);
+    setDnsError(null);
   }, [client.mac]);
+
+  useEffect(() => {
+    if (subTab !== 'adguard') return;
+    if (!client.ip || client.ip === '—') {
+      setDnsError('Geen IP-adres bekend voor dit apparaat.');
+      return;
+    }
+    if (isDemoMode) {
+      setDnsReport(getDemoClientAdGuardReport(client.ip));
+      setDnsError(null);
+      return;
+    }
+    if (!adguardIngressEntry || !window.location.pathname.includes('/api/hassio_ingress/')) {
+      setDnsError('Open ASUS Router Studio via Home Assistant om per-apparaat AdGuard DNS-logs op te halen.');
+      return;
+    }
+
+    let cancelled = false;
+    const loadDns = async () => {
+      try {
+        const res = await fetchClientAdGuardViaIngress(adguardIngressEntry, client.ip);
+        if (!cancelled) {
+          setDnsReport(res);
+          setDnsError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDnsError(err instanceof Error ? err.message : 'Kon AdGuard gegevens niet laden.');
+        }
+      }
+    };
+    void loadDns();
+    const timer = window.setInterval(() => void loadDns(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [subTab, client.ip, adguardIngressEntry, isDemoMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -261,6 +313,18 @@ export function ClientDetailDrawer({
                   <Clock className="h-3.5 w-3.5" />
                   Tijdlijn ({live?.events.length ?? 0})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('adguard')}
+                  className={`cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    subTab === 'adguard'
+                      ? 'bg-rose-500 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  DNS &amp; Ads
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 <TimeRangePicker value={range} onChange={setRange} includeLive={false} compact />
@@ -442,6 +506,128 @@ export function ClientDetailDrawer({
                     </p>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Tab 4: Per-Device AdGuard DNS & Ads */}
+            {subTab === 'adguard' && (
+              <div className="space-y-3">
+                {dnsError ? (
+                  <p className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-400">
+                    {dnsError}
+                  </p>
+                ) : !dnsReport ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    DNS-aanvragen en advertentieblokkades voor {client.ip} ophalen...
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-2.5">
+                        <div className="text-[10px] text-slate-400">Recent (250 max)</div>
+                        <div className="mt-0.5 text-sm font-bold tabular-nums text-white">
+                          {dnsReport.totalLoaded}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-2.5">
+                        <div className="text-[10px] text-rose-300">Ads geblokkeerd</div>
+                        <div className="mt-0.5 text-sm font-bold tabular-nums text-rose-300">
+                          {dnsReport.blockedCount} (
+                          {dnsReport.totalLoaded > 0
+                            ? Math.round((dnsReport.blockedCount / dnsReport.totalLoaded) * 100)
+                            : 0}
+                          %)
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+                        <div className="text-[10px] text-emerald-300">Toegestaan</div>
+                        <div className="mt-0.5 text-sm font-bold tabular-nums text-emerald-300">
+                          {dnsReport.allowedCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    {dnsReport.topBlockedDomains.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {dnsReport.topBlockedDomains.slice(0, 5).map((item) => (
+                          <Badge key={item.domain} tone="rose">
+                            {item.domain} ({item.count}×)
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        DNS-aanvragen van {client.ip}
+                      </span>
+                      <div className="flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setDnsBlockedOnly(false)}
+                          className={`cursor-pointer rounded-md px-2 py-0.5 ${
+                            !dnsBlockedOnly ? 'bg-sky-500 text-white' : 'text-slate-400'
+                          }`}
+                        >
+                          Alles
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDnsBlockedOnly(true)}
+                          className={`cursor-pointer rounded-md px-2 py-0.5 ${
+                            dnsBlockedOnly ? 'bg-rose-500 text-white' : 'text-slate-400'
+                          }`}
+                        >
+                          Geblokkeerd
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-60 space-y-1.5 overflow-auto text-[11px]">
+                      {dnsReport.logs
+                        .filter((l) => (!dnsBlockedOnly ? true : l.blocked))
+                        .slice(0, 80)
+                        .map((log, idx) => (
+                          <div
+                            key={`${log.timestamp}-${log.domain}-${idx}`}
+                            className="flex items-start justify-between gap-2 rounded-xl border border-slate-800/70 bg-slate-900/70 px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    log.blocked ? 'bg-rose-400' : 'bg-emerald-400'
+                                  }`}
+                                />
+                                <span className="truncate font-mono text-slate-100">
+                                  {log.domain}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                                {log.queryType}
+                                {log.rule ? ` · Regel: ${log.rule}` : ''}
+                                {log.cached ? ' · Cache' : ''} · {log.elapsedMs}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <Badge tone={log.blocked ? 'rose' : 'emerald'}>
+                                {log.blocked ? 'Geblokkeerd' : 'OK'}
+                              </Badge>
+                              <div className="mt-0.5 tabular-nums text-[10px] text-slate-500">
+                                {new Date(log.timestamp).toLocaleTimeString('nl-NL')}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      {dnsReport.logs.filter((l) => (!dnsBlockedOnly ? true : l.blocked)).length ===
+                        0 && (
+                        <p className="py-4 text-center text-xs text-slate-500">
+                          Geen overeenkomende DNS-aanvragen voor dit apparaat gevonden.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </Card>

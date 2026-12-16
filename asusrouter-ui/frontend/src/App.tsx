@@ -511,6 +511,7 @@ export default function App() {
               <FirewallView
                 snapshot={effectiveSnapshot}
                 busyKey={busyKey}
+                onSelectClient={(mac) => setSelectedClientMac(mac)}
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
                 }
@@ -567,6 +568,8 @@ export default function App() {
           client={selectedClient}
           sshReady={sshReady}
           busyKey={busyKey}
+          adguardIngressEntry={adgIngressEntry}
+          isDemoMode={snapshot.connection.mode === 'demo'}
           onClose={() => setSelectedClientMac(null)}
           onToggleBlock={(mac, blocked) =>
             runAction(`block-${mac}`, () => api.setClientBlock(mac, blocked))
