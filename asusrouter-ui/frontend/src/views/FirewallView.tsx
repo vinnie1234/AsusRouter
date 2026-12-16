@@ -20,6 +20,7 @@ import {
   getDemoClientAdGuardReport,
   type ClientAdGuardReport,
 } from '../adguardClient';
+import { classifyDomain, summarizeDeviceActivity } from '../domainIntel';
 import type { RouterSnapshot } from '../types';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
 
@@ -112,6 +113,27 @@ export function FirewallView({
   const [deviceReport, setDeviceReport] = useState<ClientAdGuardReport | null>(null);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [deviceBlockedOnly, setDeviceBlockedOnly] = useState(false);
+  const [selectedService, setSelectedService] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedService(null);
+  }, [selectedIp]);
+
+  const deviceActivity = useMemo(
+    () => (deviceReport ? summarizeDeviceActivity(deviceReport.logs) : null),
+    [deviceReport]
+  );
+
+  const filteredDeviceLogs = useMemo(() => {
+    if (!deviceReport) return [];
+    return deviceReport.logs.filter((log) => {
+      if (deviceBlockedOnly && !log.blocked) return false;
+      if (selectedService && classifyDomain(log.domain).service !== selectedService) {
+        return false;
+      }
+      return true;
+    });
+  }, [deviceReport, deviceBlockedOnly, selectedService]);
 
   useEffect(() => {
     if (!selectedIp && deviceOptions.length > 0) {
@@ -460,12 +482,18 @@ export function FirewallView({
               <div className="space-y-2.5">
                 {adg.top_blocked_domains.slice(0, 7).map((item) => {
                   const widthPct = Math.max(6, Math.round((item.count / maxTopDomain) * 100));
+                  const intel = classifyDomain(item.domain);
                   return (
-                    <div key={item.domain} className="space-y-1">
+                    <div key={item.domain} className="space-y-1" title={intel.explanation}>
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate font-mono text-[11px] text-slate-200">
-                          {item.domain}
-                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-[11px] text-slate-200">
+                            {item.domain}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {intel.service} · {intel.categoryLabel}
+                          </div>
+                        </div>
                         <span className="shrink-0 tabular-nums font-medium text-rose-300">
                           {formatNumber(item.count)}
                         </span>
@@ -642,56 +670,111 @@ export function FirewallView({
                   </div>
                 </div>
 
-                {deviceReport.topBlockedDomains.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">Meest geblokkeerd:</span>
-                    {deviceReport.topBlockedDomains.map((dom) => (
-                      <Badge key={dom.domain} tone="rose">
-                        {dom.domain} ({dom.count}×)
-                      </Badge>
-                    ))}
+                {deviceActivity && deviceActivity.services.length > 0 && (
+                  <div className="space-y-2.5 rounded-xl border border-sky-500/20 bg-sky-500/5 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        Wat gebeurt er op dit apparaat?
+                      </span>
+                      {selectedService && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedService(null)}
+                          className="cursor-pointer text-[11px] font-medium text-sky-300 hover:underline"
+                        >
+                          Filter wissen ({selectedService})
+                        </button>
+                      )}
+                    </div>
+
+                    {deviceActivity.insights.length > 0 && (
+                      <ul className="space-y-1 text-xs text-slate-300">
+                        {deviceActivity.insights.map((line, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+                            <span>{line}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {deviceActivity.services.slice(0, 12).map((svc) => {
+                        const active = selectedService === svc.service;
+                        return (
+                          <button
+                            key={svc.service}
+                            type="button"
+                            title={svc.explanation}
+                            onClick={() =>
+                              setSelectedService(active ? null : svc.service)
+                            }
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
+                              active
+                                ? 'border-sky-400 bg-sky-500/25 text-white'
+                                : svc.blocked > 0
+                                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-200 hover:border-rose-400/60'
+                                  : 'border-slate-700 bg-slate-900/80 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            <span className="font-medium">{svc.service}</span>
+                            <span className="tabular-nums opacity-75">
+                              {svc.blocked > 0
+                                ? `${svc.blocked}× blok`
+                                : `${svc.total}×`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
-                <div className="max-h-72 overflow-y-auto pr-1">
+                <div className="max-h-80 overflow-y-auto pr-1">
                   <table className="w-full text-left text-xs">
                     <thead className="sticky top-0 border-b border-slate-800 bg-[#111622] text-[10px] uppercase text-slate-500">
                       <tr>
                         <th className="pb-2">Tijd</th>
-                        <th className="pb-2">Domein</th>
+                        <th className="pb-2">Domein &amp; Herkomst</th>
                         <th className="pb-2">Type / Regel</th>
                         <th className="pb-2 text-right">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
-                      {deviceReport.logs
-                        .filter((log) => (!deviceBlockedOnly ? true : log.blocked))
-                        .slice(0, 100)
-                        .map((log, idx) => (
+                      {filteredDeviceLogs.slice(0, 100).map((log, idx) => {
+                        const intel = classifyDomain(log.domain);
+                        return (
                           <tr key={`${log.timestamp}-${log.domain}-${idx}`}>
-                            <td className="py-2 pr-2 tabular-nums text-[11px] text-slate-400">
+                            <td className="py-2 pr-2 align-top tabular-nums text-[11px] text-slate-400">
                               {formatShortTime(log.timestamp)}
                             </td>
-                            <td className="max-w-[260px] truncate py-2 pr-2 font-mono text-[11px] text-slate-100">
-                              {log.domain}
+                            <td className="max-w-[300px] py-2 pr-2">
+                              <div className="truncate font-mono text-[11px] text-slate-100">
+                                {log.domain}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <Badge tone={intel.tone}>{intel.service}</Badge>
+                                <span className="truncate text-slate-400" title={intel.explanation}>
+                                  {intel.explanation}
+                                </span>
+                              </div>
                             </td>
-                            <td className="max-w-[200px] truncate py-2 pr-2 text-[11px] text-slate-400">
+                            <td className="max-w-[180px] truncate py-2 pr-2 align-top text-[11px] text-slate-400">
                               {log.queryType}
                               {log.rule ? ` · ${log.rule}` : ''}
                               {log.cached ? ' · Cache' : ''} · {log.elapsedMs}
                             </td>
-                            <td className="py-2 text-right">
+                            <td className="py-2 text-right align-top">
                               <Badge tone={log.blocked ? 'rose' : 'emerald'}>
                                 {log.blocked ? 'Geblokkeerd' : 'Toegestaan'}
                               </Badge>
                             </td>
                           </tr>
-                        ))}
+                        );
+                      })}
                     </tbody>
                   </table>
-                  {deviceReport.logs.filter((log) =>
-                    !deviceBlockedOnly ? true : log.blocked
-                  ).length === 0 && (
+                  {filteredDeviceLogs.length === 0 && (
                     <div className="py-6 text-center text-xs text-slate-500">
                       Geen overeenkomende DNS-aanvragen voor dit apparaat gevonden.
                     </div>
@@ -748,24 +831,32 @@ export function FirewallView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {adg.recent_blocked.map((log, idx) => (
-                    <tr key={`${log.timestamp}-${log.domain}-${idx}`}>
-                      <td className="py-2 pr-2 tabular-nums text-[11px] text-slate-400">
-                        {formatShortTime(log.timestamp)}
-                      </td>
-                      <td className="max-w-[200px] truncate py-2 pr-2 font-mono text-[11px] text-slate-200">
-                        {log.domain}
-                      </td>
-                      <td className="max-w-[120px] truncate py-2 pr-2 text-slate-400">
-                        {log.client || '—'}
-                      </td>
-                      <td className="py-2 text-right">
-                        <Badge tone="rose">
-                          {log.reason.includes('SafeBrowsing') ? 'Malware' : 'AdBlock'}
-                        </Badge>
-                      </td>
-                    </tr>
-                  ))}
+                  {adg.recent_blocked.map((log, idx) => {
+                    const intel = classifyDomain(log.domain);
+                    return (
+                      <tr key={`${log.timestamp}-${log.domain}-${idx}`} title={intel.explanation}>
+                        <td className="py-2 pr-2 align-top tabular-nums text-[11px] text-slate-400">
+                          {formatShortTime(log.timestamp)}
+                        </td>
+                        <td className="max-w-[220px] py-2 pr-2">
+                          <div className="truncate font-mono text-[11px] text-slate-200">
+                            {log.domain}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {intel.service} · {intel.categoryLabel}
+                          </div>
+                        </td>
+                        <td className="max-w-[120px] truncate py-2 pr-2 align-top text-slate-400">
+                          {log.client || '—'}
+                        </td>
+                        <td className="py-2 text-right align-top">
+                          <Badge tone="rose">
+                            {log.reason.includes('SafeBrowsing') ? 'Malware' : 'AdBlock'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

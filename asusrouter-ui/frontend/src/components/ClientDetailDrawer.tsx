@@ -18,6 +18,7 @@ import {
   getDemoClientAdGuardReport,
   type ClientAdGuardReport,
 } from '../adguardClient';
+import { classifyDomain, summarizeDeviceActivity } from '../domainIntel';
 import { api } from '../api';
 import { AreaChart } from './AreaChart';
 import { TimeRangePicker } from './TimeRangePicker';
@@ -62,12 +63,14 @@ export function ClientDetailDrawer({
   const [dnsReport, setDnsReport] = useState<ClientAdGuardReport | null>(null);
   const [dnsError, setDnsError] = useState<string | null>(null);
   const [dnsBlockedOnly, setDnsBlockedOnly] = useState(false);
+  const [dnsServiceFilter, setDnsServiceFilter] = useState<string | null>(null);
 
   useEffect(() => {
     setEditName(client.name);
     setEditIp(client.ip !== '—' ? client.ip : '');
     setDnsReport(null);
     setDnsError(null);
+    setDnsServiceFilter(null);
   }, [client.mac]);
 
   useEffect(() => {
@@ -547,15 +550,65 @@ export function ClientDetailDrawer({
                       </div>
                     </div>
 
-                    {dnsReport.topBlockedDomains.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {dnsReport.topBlockedDomains.slice(0, 5).map((item) => (
-                          <Badge key={item.domain} tone="rose">
-                            {item.domain} ({item.count}×)
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
+                    {(() => {
+                      const summary = summarizeDeviceActivity(dnsReport.logs);
+                      if (summary.services.length === 0) return null;
+                      return (
+                        <div className="space-y-2 rounded-xl border border-sky-500/20 bg-sky-500/5 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-white">
+                              Wat draait er op dit apparaat?
+                            </span>
+                            {dnsServiceFilter && (
+                              <button
+                                type="button"
+                                onClick={() => setDnsServiceFilter(null)}
+                                className="cursor-pointer text-[10px] text-sky-300 hover:underline"
+                              >
+                                Filter wissen
+                              </button>
+                            )}
+                          </div>
+                          {summary.insights.length > 0 && (
+                            <ul className="space-y-1 text-[11px] text-slate-300">
+                              {summary.insights.map((line, i) => (
+                                <li key={i} className="flex items-start gap-1.5">
+                                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-sky-400" />
+                                  <span>{line}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="flex flex-wrap gap-1">
+                            {summary.services.slice(0, 8).map((svc) => {
+                              const active = dnsServiceFilter === svc.service;
+                              return (
+                                <button
+                                  key={svc.service}
+                                  type="button"
+                                  title={svc.explanation}
+                                  onClick={() =>
+                                    setDnsServiceFilter(active ? null : svc.service)
+                                  }
+                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
+                                    active
+                                      ? 'border-sky-400 bg-sky-500/25 text-white'
+                                      : svc.blocked > 0
+                                        ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                                        : 'border-slate-700 bg-slate-900 text-slate-300'
+                                  }`}
+                                >
+                                  <span>{svc.service}</span>
+                                  <span className="opacity-75">
+                                    {svc.blocked > 0 ? `${svc.blocked}×` : `${svc.total}×`}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400">
@@ -583,44 +636,68 @@ export function ClientDetailDrawer({
                       </div>
                     </div>
 
-                    <div className="max-h-60 space-y-1.5 overflow-auto text-[11px]">
+                    <div className="max-h-64 space-y-1.5 overflow-auto text-[11px]">
                       {dnsReport.logs
-                        .filter((l) => (!dnsBlockedOnly ? true : l.blocked))
+                        .filter((l) => {
+                          if (dnsBlockedOnly && !l.blocked) return false;
+                          if (
+                            dnsServiceFilter &&
+                            classifyDomain(l.domain).service !== dnsServiceFilter
+                          ) {
+                            return false;
+                          }
+                          return true;
+                        })
                         .slice(0, 80)
-                        .map((log, idx) => (
-                          <div
-                            key={`${log.timestamp}-${log.domain}-${idx}`}
-                            className="flex items-start justify-between gap-2 rounded-xl border border-slate-800/70 bg-slate-900/70 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    log.blocked ? 'bg-rose-400' : 'bg-emerald-400'
-                                  }`}
-                                />
-                                <span className="truncate font-mono text-slate-100">
-                                  {log.domain}
-                                </span>
+                        .map((log, idx) => {
+                          const intel = classifyDomain(log.domain);
+                          return (
+                            <div
+                              key={`${log.timestamp}-${log.domain}-${idx}`}
+                              className="flex items-start justify-between gap-2 rounded-xl border border-slate-800/70 bg-slate-900/70 px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                      log.blocked ? 'bg-rose-400' : 'bg-emerald-400'
+                                    }`}
+                                  />
+                                  <span className="truncate font-mono text-slate-100">
+                                    {log.domain}
+                                  </span>
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <Badge tone={intel.tone}>{intel.service}</Badge>
+                                  <span className="text-slate-400">{intel.explanation}</span>
+                                </div>
+                                <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                                  {log.queryType}
+                                  {log.rule ? ` · Regel: ${log.rule}` : ''}
+                                  {log.cached ? ' · Cache' : ''} · {log.elapsedMs}
+                                </div>
                               </div>
-                              <div className="mt-0.5 truncate text-[10px] text-slate-500">
-                                {log.queryType}
-                                {log.rule ? ` · Regel: ${log.rule}` : ''}
-                                {log.cached ? ' · Cache' : ''} · {log.elapsedMs}
+                              <div className="shrink-0 text-right">
+                                <Badge tone={log.blocked ? 'rose' : 'emerald'}>
+                                  {log.blocked ? 'Geblokkeerd' : 'OK'}
+                                </Badge>
+                                <div className="mt-0.5 tabular-nums text-[10px] text-slate-500">
+                                  {new Date(log.timestamp).toLocaleTimeString('nl-NL')}
+                                </div>
                               </div>
                             </div>
-                            <div className="shrink-0 text-right">
-                              <Badge tone={log.blocked ? 'rose' : 'emerald'}>
-                                {log.blocked ? 'Geblokkeerd' : 'OK'}
-                              </Badge>
-                              <div className="mt-0.5 tabular-nums text-[10px] text-slate-500">
-                                {new Date(log.timestamp).toLocaleTimeString('nl-NL')}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      {dnsReport.logs.filter((l) => (!dnsBlockedOnly ? true : l.blocked)).length ===
-                        0 && (
+                          );
+                        })}
+                      {dnsReport.logs.filter((l) => {
+                        if (dnsBlockedOnly && !l.blocked) return false;
+                        if (
+                          dnsServiceFilter &&
+                          classifyDomain(l.domain).service !== dnsServiceFilter
+                        ) {
+                          return false;
+                        }
+                        return true;
+                      }).length === 0 && (
                         <p className="py-4 text-center text-xs text-slate-500">
                           Geen overeenkomende DNS-aanvragen voor dit apparaat gevonden.
                         </p>
