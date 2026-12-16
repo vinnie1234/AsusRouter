@@ -64,6 +64,8 @@ export interface HistoryOverviewResponse {
   avg_latency_ms: number | null;
   uptime_pct: number;
   samples_count: number;
+  total_down_bytes?: number;
+  total_up_bytes?: number;
 }
 
 export interface WifiNeighborNetwork {

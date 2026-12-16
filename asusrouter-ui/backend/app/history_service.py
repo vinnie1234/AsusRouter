@@ -299,6 +299,7 @@ class HistoryService:
         healthy_cnt = sum(1 for r in wan_rows if r["healthy"])
 
         traffic = self._aggregate_destinations_to_traffic(dest_rows)
+        total_down_bytes, total_up_bytes = self._integrate_wan_bytes(wan_rows)
         speedtests = [
             SpeedTestResult(
                 timestamp=r["ts"],
@@ -322,7 +323,37 @@ class HistoryService:
             avg_latency_ms=round(sum(lat_vals) / len(lat_vals), 1) if lat_vals else None,
             uptime_pct=round((healthy_cnt / len(wan_rows)) * 100.0, 1) if wan_rows else 100.0,
             samples_count=len(wan_rows),
+            total_down_bytes=total_down_bytes,
+            total_up_bytes=total_up_bytes,
         )
+
+    @staticmethod
+    def _integrate_wan_bytes(rows: list[sqlite3.Row]) -> tuple[int, int]:
+        if not rows:
+            return 0, 0
+        down = 0.0
+        up = 0.0
+        prev_dt: datetime | None = None
+        prev_rx = 0.0
+        prev_tx = 0.0
+        for r in rows:
+            rx = max(0.0, float(r["rx_mbps"] or 0.0))
+            tx = max(0.0, float(r["tx_mbps"] or 0.0))
+            try:
+                cur_dt = datetime.fromisoformat(str(r["ts"]).replace("Z", "+00:00"))
+            except Exception:
+                cur_dt = None
+            if prev_dt is not None and cur_dt is not None:
+                dt_sec = min(120.0, max(1.0, (cur_dt - prev_dt).total_seconds()))
+                down += ((prev_rx + rx) * 0.5) * 125_000.0 * dt_sec
+                up += ((prev_tx + tx) * 0.5) * 125_000.0 * dt_sec
+            elif len(rows) == 1:
+                down += rx * 125_000.0 * 15.0
+                up += tx * 125_000.0 * 15.0
+            prev_dt = cur_dt
+            prev_rx = rx
+            prev_tx = tx
+        return int(round(down)), int(round(up))
 
     def record_speedtest(self, res: SpeedTestResult) -> None:
         with self._lock, self._connect() as conn:

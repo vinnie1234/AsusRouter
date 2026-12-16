@@ -40,6 +40,25 @@ function formatTrafficBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+function integrateTelemetryBytes(points: { timestamp: string; rx_mbps: number; tx_mbps: number }[]): {
+  down: number;
+  up: number;
+} {
+  if (!points.length) return { down: 0, up: 0 };
+  let down = 0;
+  let up = 0;
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1];
+    const cur = points[i];
+    const t0 = Date.parse(prev.timestamp);
+    const t1 = Date.parse(cur.timestamp);
+    const dt = Number.isFinite(t0) && Number.isFinite(t1) ? Math.min(60, Math.max(1, (t1 - t0) / 1000)) : 2;
+    down += ((Math.max(0, prev.rx_mbps) + Math.max(0, cur.rx_mbps)) * 0.5) * 125_000 * dt;
+    up += ((Math.max(0, prev.tx_mbps) + Math.max(0, cur.tx_mbps)) * 0.5) * 125_000 * dt;
+  }
+  return { down: Math.round(down), up: Math.round(up) };
+}
+
 export function DashboardView({
   snapshot,
   firmware,
@@ -112,6 +131,13 @@ export function DashboardView({
     timeRange !== 'live' && historyData && historyData.telemetry.length > 0
       ? historyData.telemetry
       : liveTelemetry;
+  const chartVolume =
+    timeRange !== 'live' && historyData
+      ? {
+          down: historyData.total_down_bytes ?? integrateTelemetryBytes(telemetry).down,
+          up: historyData.total_up_bytes ?? integrateTelemetryBytes(telemetry).up,
+        }
+      : integrateTelemetryBytes(telemetry);
   const traffic =
     timeRange !== 'live' && historyData && historyData.traffic.apps.length > 0
       ? historyData.traffic
@@ -813,14 +839,17 @@ export function DashboardView({
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-3 tabular-nums text-xs">
+                  <div
+                    className="flex items-center gap-3 tabular-nums text-xs"
+                    title={`Totaal in dit grafiekvenster (${timeRange === 'live' ? 'Live' : timeRange})`}
+                  >
                     <span className="text-sky-300">
                       <ArrowDownLeft className="mr-0.5 inline h-3.5 w-3.5" />
-                      {wan.total_rx_gb.toFixed(1)} GB
+                      {formatTrafficBytes(chartVolume.down)}
                     </span>
                     <span className="text-purple-300">
                       <ArrowUpRight className="mr-0.5 inline h-3.5 w-3.5" />
-                      {wan.total_tx_gb.toFixed(1)} GB
+                      {formatTrafficBytes(chartVolume.up)}
                     </span>
                   </div>
                 </div>

@@ -68,6 +68,8 @@ class HistoryOverviewResponse(BaseModel):
     avg_latency_ms: float | None = None
     uptime_pct: float = 100.0
     samples_count: int = 0
+    total_down_bytes: int = 0
+    total_up_bytes: int = 0
 
 
 class WifiNeighborNetwork(BaseModel):
