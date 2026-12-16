@@ -49,7 +49,7 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Activity }[] = [
   { id: 'wifi', label: 'Wi-Fi', icon: Wifi },
   { id: 'network', label: 'LAN & DHCP', icon: Server },
   { id: 'port_forwarding', label: 'Port Forwarding', icon: ArrowRightLeft },
-  { id: 'firewall', label: 'Firewall', icon: Flame },
+  { id: 'firewall', label: 'Beveiliging', icon: Flame },
   { id: 'vpn', label: 'VPN', icon: Shield },
   { id: 'system', label: 'Systeem', icon: Settings2 },
 ];
@@ -464,6 +464,12 @@ export default function App() {
                 busyKey={busyKey}
                 onSaveSecurity={(payload) =>
                   runAction('security', () => api.saveSecurity(payload))
+                }
+                onToggleFirewallLogging={(enabled) =>
+                  runAction('fw-log', () => api.setFirewallLogging(enabled))
+                }
+                onToggleAdGuard={(enabled) =>
+                  runAction('adguard', () => api.setAdGuardProtection(enabled))
                 }
               />
             )}

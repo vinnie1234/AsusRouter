@@ -1,5 +1,5 @@
 name: "ASUS Router Studio"
-version: "1.12.6"
+version: "1.13.0"
 slug: "asusrouter_ui"
 description: "Moderne Ubiquiti-stijl interface, telemetry en beheer voor alle Asuswrt-Merlin & ASUSWRT routers"
 url: "https://github.com/vinnie1234/AsusRouter"
@@ -11,6 +11,7 @@ startup: application
 boot: auto
 ingress: true
 ingress_port: 8099
+hassio_api: true
 panel_icon: "mdi:router-wireless"
 panel_title: "ASUS Router"
 options:
@@ -27,6 +28,9 @@ options:
   ssh_username: "admin"
   ssh_password: ""
   ssh_private_key: ""
+  adguard_url: ""
+  adguard_username: ""
+  adguard_password: ""
 schema:
   router_host: str
   router_username: str
@@ -41,3 +45,6 @@ schema:
   ssh_username: str
   ssh_password: password?
   ssh_private_key: str?
+  adguard_url: "str?"
+  adguard_username: "str?"
+  adguard_password: password?

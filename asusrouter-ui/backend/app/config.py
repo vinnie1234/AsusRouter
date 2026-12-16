@@ -25,6 +25,10 @@ class AppConfig(BaseModel):
     ssh_password: str = Field(default="")
     ssh_private_key: str = Field(default="")
 
+    adguard_url: str = Field(default="")
+    adguard_username: str = Field(default="")
+    adguard_password: str = Field(default="")
+
     static_dir: str = Field(default="")
 
     @property
@@ -81,6 +85,9 @@ def load_config() -> AppConfig:
         "ssh_username": os.getenv("SSH_USERNAME"),
         "ssh_password": os.getenv("SSH_PASSWORD"),
         "ssh_private_key": os.getenv("SSH_PRIVATE_KEY"),
+        "adguard_url": os.getenv("ADGUARD_URL"),
+        "adguard_username": os.getenv("ADGUARD_USERNAME"),
+        "adguard_password": os.getenv("ADGUARD_PASSWORD"),
         "static_dir": os.getenv("STATIC_DIR"),
     }
 

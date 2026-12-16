@@ -459,6 +459,79 @@ export interface ConnectionInfo {
   last_error: string | null;
 }
 
+export interface AdGuardDomainStat {
+  domain: string;
+  count: number;
+}
+
+export interface AdGuardClientStat {
+  name: string;
+  ip: string;
+  queries: number;
+  blocked: number;
+}
+
+export interface AdGuardBlockedLog {
+  timestamp: string;
+  domain: string;
+  client: string;
+  reason: string;
+  rule: string;
+}
+
+export interface AdGuardSummary {
+  available: boolean;
+  running: boolean;
+  protection_enabled: boolean;
+  safebrowsing_enabled: boolean;
+  version: string;
+  total_queries: number;
+  blocked_filtering: number;
+  blocked_safebrowsing: number;
+  blocked_parental: number;
+  blocked_total: number;
+  blocked_ratio_pct: number;
+  rules_count: number;
+  avg_processing_ms: number;
+  hourly_queries: number[];
+  hourly_blocked: number[];
+  top_blocked_domains: AdGuardDomainStat[];
+  top_clients: AdGuardClientStat[];
+  recent_blocked: AdGuardBlockedLog[];
+  error?: string | null;
+}
+
+export interface FirewallAttackEvent {
+  timestamp: string;
+  src_ip: string;
+  dst_port: string;
+  protocol: string;
+  chain: string;
+  interface: string;
+}
+
+export interface AiProtectionEvent {
+  timestamp: string;
+  category: string;
+  target: string;
+  client: string;
+  detail: string;
+}
+
+export interface SecurityOverview {
+  firewall_dropped_packets: number;
+  firewall_dropped_bytes: number;
+  dos_dropped_packets: number;
+  fw_log_drops: boolean;
+  aiprotection_malicious_count: number;
+  aiprotection_ips_count: number;
+  aiprotection_infected_count: number;
+  skynet_blocked_total: number;
+  recent_firewall_drops: FirewallAttackEvent[];
+  recent_aiprotection_events: AiProtectionEvent[];
+  adguard: AdGuardSummary;
+}
+
 export interface RouterSnapshot {
   connection: ConnectionInfo;
   system: SystemMetrics;
@@ -479,6 +552,7 @@ export interface RouterSnapshot {
   last_speedtest: SpeedTestResult | null;
   ssh: SshStatus;
   settings: RouterSettingsBundle;
+  security_overview: SecurityOverview;
 }
 
 export interface ActionResponse {

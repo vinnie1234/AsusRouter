@@ -277,6 +277,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  setFirewallLogging: (enabled: boolean) =>
+    request<ActionResponse>('actions/firewall-logging', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  setAdGuardProtection: (enabled: boolean) =>
+    request<ActionResponse>('actions/adguard-protection', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(
       enabled === undefined ? 'demo/toggle' : `demo/toggle?enabled=${enabled}`,

@@ -461,6 +461,79 @@ class ConnectionInfo(BaseModel):
     last_error: str | None = None
 
 
+class AdGuardDomainStat(BaseModel):
+    domain: str
+    count: int = 0
+
+
+class AdGuardClientStat(BaseModel):
+    name: str
+    ip: str = ""
+    queries: int = 0
+    blocked: int = 0
+
+
+class AdGuardBlockedLog(BaseModel):
+    timestamp: str
+    domain: str
+    client: str = ""
+    reason: str = ""
+    rule: str = ""
+
+
+class AdGuardSummary(BaseModel):
+    available: bool = False
+    running: bool = False
+    protection_enabled: bool = False
+    safebrowsing_enabled: bool = False
+    version: str = ""
+    total_queries: int = 0
+    blocked_filtering: int = 0
+    blocked_safebrowsing: int = 0
+    blocked_parental: int = 0
+    blocked_total: int = 0
+    blocked_ratio_pct: float = 0.0
+    rules_count: int = 0
+    avg_processing_ms: float = 0.0
+    hourly_queries: list[int] = Field(default_factory=list)
+    hourly_blocked: list[int] = Field(default_factory=list)
+    top_blocked_domains: list[AdGuardDomainStat] = Field(default_factory=list)
+    top_clients: list[AdGuardClientStat] = Field(default_factory=list)
+    recent_blocked: list[AdGuardBlockedLog] = Field(default_factory=list)
+    error: str | None = None
+
+
+class FirewallAttackEvent(BaseModel):
+    timestamp: str
+    src_ip: str
+    dst_port: str = ""
+    protocol: str = ""
+    chain: str = "DROP"
+    interface: str = ""
+
+
+class AiProtectionEvent(BaseModel):
+    timestamp: str
+    category: str = "AiProtection"
+    target: str = ""
+    client: str = ""
+    detail: str = ""
+
+
+class SecurityOverview(BaseModel):
+    firewall_dropped_packets: int = 0
+    firewall_dropped_bytes: int = 0
+    dos_dropped_packets: int = 0
+    fw_log_drops: bool = False
+    aiprotection_malicious_count: int = 0
+    aiprotection_ips_count: int = 0
+    aiprotection_infected_count: int = 0
+    skynet_blocked_total: int = 0
+    recent_firewall_drops: list[FirewallAttackEvent] = Field(default_factory=list)
+    recent_aiprotection_events: list[AiProtectionEvent] = Field(default_factory=list)
+    adguard: AdGuardSummary = Field(default_factory=AdGuardSummary)
+
+
 class RouterSnapshot(BaseModel):
     connection: ConnectionInfo
     system: SystemMetrics
@@ -476,6 +549,7 @@ class RouterSnapshot(BaseModel):
     kernel: KernelStats = Field(default_factory=KernelStats)
     addons_usb: AddonsUsbInfo = Field(default_factory=AddonsUsbInfo)
     aiprotection: AiProtectionInfo = Field(default_factory=AiProtectionInfo)
+    security_overview: SecurityOverview = Field(default_factory=SecurityOverview)
     traffic: TrafficOverview = Field(default_factory=TrafficOverview)
     wifi_tech: list[WifiTechBucket] = Field(default_factory=list)
     last_speedtest: SpeedTestResult | None = None
@@ -575,6 +649,14 @@ class SecurityUpdateRequest(BaseModel):
     upnp_enabled: bool
     wan_web_access: bool
     port_forwarding_enabled: bool
+
+
+class FirewallLoggingRequest(BaseModel):
+    enabled: bool
+
+
+class AdGuardToggleRequest(BaseModel):
+    enabled: bool
 
 
 class SystemConfigUpdateRequest(BaseModel):

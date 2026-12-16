@@ -430,6 +430,47 @@ export function DashboardView({
               </div>
             )}
           </Card>
+
+          {/* Security & Ad-Block Summary */}
+          <Card className="p-4">
+            <button
+              type="button"
+              onClick={() => onNavigate('firewall')}
+              className="group mb-2.5 flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-white hover:text-sky-300"
+            >
+              <span className="flex items-center gap-2">
+                <Shield className="h-3.5 w-3.5 text-sky-400" />
+                Beveiliging &amp; Ad-Block
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-sky-300" />
+            </button>
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Firewall / DDoS drops</span>
+                <span className="tabular-nums font-medium text-rose-300">
+                  {snapshot.security_overview.firewall_dropped_packets.toLocaleString('nl-NL')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">AiProtection</span>
+                <span
+                  className={`font-medium ${
+                    snapshot.aiprotection.enabled ? 'text-emerald-400' : 'text-slate-400'
+                  }`}
+                >
+                  {snapshot.aiprotection.enabled ? 'Actief' : 'Uit'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">AdGuard geblokkeerd</span>
+                <span className="tabular-nums font-medium text-sky-300">
+                  {snapshot.security_overview.adguard.available
+                    ? `${snapshot.security_overview.adguard.blocked_total.toLocaleString('nl-NL')} (${snapshot.security_overview.adguard.blocked_ratio_pct.toFixed(1)}%)`
+                    : 'Offline'}
+                </span>
+              </div>
+            </div>
+          </Card>
         </div>
 
         {/* RIGHT MAIN UNIFI BENTO CANVAS */}

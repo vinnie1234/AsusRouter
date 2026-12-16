@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 from .config import AppConfig
 from .models import (
     AddonsUsbInfo,
+    AiProtectionEvent,
     AiProtectionInfo,
     BridgeInfo,
     ChannelUsageBucket,
@@ -34,6 +35,7 @@ from .models import (
     DhcpDnsSettings,
     DhcpDnsUpdateRequest,
     DhcpStaticLease,
+    FirewallAttackEvent,
     KernelStats,
     PortForwardAddRequest,
     PortForwardEditRequest,
@@ -41,6 +43,7 @@ from .models import (
     RadioStatus,
     RouteEntry,
     RouterSettingsBundle,
+    SecurityOverview,
     SecuritySettings,
     SecurityUpdateRequest,
     SshStatus,
@@ -292,7 +295,7 @@ class SshService:
             "for k in productid model wl0_ifname wl1_ifname wl2_ifname wl3_ifname "
             "dhcp_enable_x dhcp_start dhcp_end dhcp_lease lan_ipaddr lan_netmask lan_domain "
             "dhcp_dns1_x dhcp_dns2_x wan_dnsenable_x wan_dns1_x wan_dns2_x dnspriv_enable "
-            "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x misc_ping_x "
+            "dhcp_staticlist dhcp_hostnames custom_clientlist vts_enable_x vts_rulelist fw_enable_x fw_dos_x fw_log_x misc_ping_x "
             "upnp_enable misc_http_x ddns_enable_x ddns_hostname_x computer_name ntp_server0 "
             "reboot_schedule_enable smart_connect_x TM_EULA wrs_protect_enable wrs_mals_enable "
             "wrs_vp_enable wrs_cc_enable bwdpi_db_enable qos_enable fc_disable runner_disable "
@@ -308,7 +311,23 @@ class SshService:
             "echo '===ROUTES==='; ip route show 2>/dev/null | head -n 25 || true; "
             "echo '===JFFS_SCRIPTS==='; ls /jffs/scripts/ 2>/dev/null || true; "
             "echo '===LEASES==='; cat /var/lib/misc/dnsmasq.leases 2>/dev/null || true; "
-            "echo '===DF==='; df -h /jffs /tmp /mnt/* 2>/dev/null | tail -n +2"
+            "echo '===DF==='; df -h /jffs /tmp /mnt/* 2>/dev/null | tail -n +2; "
+            "echo '===SECURITY_STATS==='; "
+            "iptables -L INPUT -v -n -x 2>/dev/null || true; "
+            "echo '---SEC_CHAIN---'; iptables -L SECURITY -v -n -x 2>/dev/null || true; "
+            "echo '---LOGDROP---'; iptables -L logdrop -v -n -x 2>/dev/null || true; "
+            "echo '---SKYNET---'; iptables -L Skynet -v -n -x 2>/dev/null || true; "
+            "echo '---SYSLOG_DROPS---'; "
+            "grep -E 'DROP |SYN|SCAN|ATTACK' /tmp/syslog.log /jffs/syslog.log 2>/dev/null | tail -n 25 || true; "
+            "echo '---AIPROT_DB---'; "
+            "for db in /jffs/.sys/AiProtectionMonitor/*.db /jffs/.sys/WRS/*.db /jffs/.sys/bwdpi/*.db; do "
+            "[ -f \"$db\" ] || continue; echo \"DB:$db\"; "
+            "if command -v sqlite3 >/dev/null 2>&1; then "
+            "for tbl in $(sqlite3 \"$db\" \".tables\" 2>/dev/null); do "
+            "cnt=$(sqlite3 \"$db\" \"SELECT COUNT(*) FROM \\\"$tbl\\\";\" 2>/dev/null || echo 0); "
+            "echo \"TBL:$tbl:$cnt\"; "
+            "sqlite3 -separator '|' \"$db\" \"SELECT * FROM \\\"$tbl\\\" ORDER BY rowid DESC LIMIT 10;\" 2>/dev/null | sed \"s/^/ROW:$tbl:/\" || true; "
+            "done; fi; done"
         )
         try:
             output = await self._run_command(cmd)
@@ -442,6 +461,10 @@ class SshService:
         wan_proto = (nvram.get("wan0_proto") or nvram.get("wan_proto") or "").upper()
 
         productid = (nvram.get("productid") or nvram.get("model") or "").strip()
+        sec_overview = self._parse_security_overview(
+            sections.get("SECURITY_STATS", []),
+            fw_log_drops=(nvram.get("fw_log_x") in {"drop", "both"}),
+        )
 
         return {
             "entware": entware,
@@ -457,6 +480,7 @@ class SshService:
             "ssh_ports": ssh_ports,
             "addons_usb": addons_usb,
             "aiprotection": aiprotection,
+            "security_overview": sec_overview,
             "wifi_standards": wifi_standards,
             "guest_macs": guest_macs,
             "mac_band_map": mac_band_map,
@@ -502,6 +526,116 @@ class SshService:
                 standards[mac.strip().upper()] = gen.strip()
 
         return standards, guest_macs, mac_band_map, bss_counts
+
+    @staticmethod
+    def _parse_security_overview(lines: list[str], fw_log_drops: bool = False) -> SecurityOverview:
+        section = "INPUT"
+        fw_pkts = 0
+        fw_bytes = 0
+        dos_pkts = 0
+        skynet_pkts = 0
+        malicious_cnt = 0
+        ips_cnt = 0
+        infected_cnt = 0
+        recent_drops: list[FirewallAttackEvent] = []
+        recent_aiprot: list[AiProtectionEvent] = []
+
+        for raw in lines:
+            line = raw.strip()
+            if not line:
+                continue
+            if line in {"---SEC_CHAIN---", "---LOGDROP---", "---SKYNET---", "---SYSLOG_DROPS---", "---AIPROT_DB---"}:
+                section = line.strip("-")
+                continue
+
+            if section in {"INPUT", "SEC_CHAIN", "LOGDROP", "SKYNET"}:
+                parts = line.split()
+                if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+                    pkts = int(parts[0])
+                    byt = int(parts[1])
+                    target = parts[2]
+                    if section == "SEC_CHAIN" and target in {"DROP", "logdrop", "RETURN"} and "invalid" not in line.lower():
+                        # Skip non-blocking RETURN policy rules in SECURITY; count actual dropped/logdrop attack rules
+                        if target in {"DROP", "logdrop"}:
+                            dos_pkts += pkts
+                    if section == "SKYNET" and target in {"DROP", "logdrop"}:
+                        skynet_pkts += pkts
+                    elif section in {"INPUT", "LOGDROP"} and target in {"DROP", "logdrop"}:
+                        fw_pkts += pkts
+                        fw_bytes += byt
+
+            elif section == "SYSLOG_DROPS":
+                src_m = re.search(r"SRC=([^\s]+)", line)
+                if not src_m:
+                    continue
+                dpt_m = re.search(r"DPT=(\d+)", line)
+                proto_m = re.search(r"PROTO=([^\s]+)", line)
+                in_m = re.search(r"IN=([^\s]+)", line)
+                ts_m = re.match(r"^([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})", line)
+                recent_drops.append(
+                    FirewallAttackEvent(
+                        timestamp=ts_m.group(1) if ts_m else "",
+                        src_ip=src_m.group(1),
+                        dst_port=dpt_m.group(1) if dpt_m else "",
+                        protocol=proto_m.group(1) if proto_m else "",
+                        chain="DROP",
+                        interface=in_m.group(1) if in_m else "",
+                    )
+                )
+
+            elif section == "AIPROT_DB":
+                if line.startswith("TBL:"):
+                    parts = line.split(":", 2)
+                    if len(parts) == 3 and parts[2].isdigit():
+                        tbl = parts[1].lower()
+                        cnt = int(parts[2])
+                        if "mal" in tbl or "wrs" in tbl or "web" in tbl:
+                            malicious_cnt += cnt
+                        elif "vp" in tbl or "ips" in tbl:
+                            ips_cnt += cnt
+                        elif "cc" in tbl or "inf" in tbl:
+                            infected_cnt += cnt
+                elif line.startswith("ROW:"):
+                    parts = line.split(":", 2)
+                    if len(parts) == 3:
+                        tbl = parts[1].lower()
+                        cols = [c.strip() for c in parts[2].split("|") if c.strip()]
+                        cat = (
+                            "Gevaarlijke site"
+                            if ("mal" in tbl or "wrs" in tbl or "web" in tbl)
+                            else ("IPS-aanval" if ("vp" in tbl or "ips" in tbl) else "Geïnfecteerd apparaat")
+                        )
+                        ts_val = next((c for c in cols if re.match(r"^\d{10}$", c) or re.match(r"^\d{4}-\d{2}-\d{2}", c)), "")
+                        if ts_val.isdigit():
+                            try:
+                                ts_val = datetime.fromtimestamp(int(ts_val), tz=timezone.utc).strftime("%d-%m %H:%M")
+                            except Exception:
+                                pass
+                        mac_or_ip = next((c for c in cols if MAC_REGEX.match(c) or re.match(r"^\d+\.\d+\.\d+\.\d+$", c)), "")
+                        target_val = next((c for c in cols if "." in c and c != mac_or_ip and not c.isdigit()), cols[-1] if cols else "")
+                        recent_aiprot.append(
+                            AiProtectionEvent(
+                                timestamp=ts_val,
+                                category=cat,
+                                target=target_val[:80],
+                                client=mac_or_ip,
+                                detail=" · ".join(c for c in cols if c not in {ts_val, mac_or_ip, target_val})[:80],
+                            )
+                        )
+
+        recent_drops.reverse()
+        return SecurityOverview(
+            firewall_dropped_packets=fw_pkts + dos_pkts,
+            firewall_dropped_bytes=fw_bytes,
+            dos_dropped_packets=dos_pkts,
+            fw_log_drops=fw_log_drops,
+            aiprotection_malicious_count=malicious_cnt,
+            aiprotection_ips_count=ips_cnt,
+            aiprotection_infected_count=infected_cnt,
+            skynet_blocked_total=skynet_pkts,
+            recent_firewall_drops=recent_drops[:25],
+            recent_aiprotection_events=recent_aiprot[:25],
+        )
 
     @staticmethod
     def _parse_bwdpi(lines: list[str]) -> TrafficOverview | None:
@@ -974,12 +1108,16 @@ class SshService:
             "lan_domain": _clean_nvram_text(req.lan_domain, 64),
             "dhcp_dns1_x": _validate_ip(req.lan_dns1, allow_empty=True),
             "dhcp_dns2_x": _validate_ip(req.lan_dns2, allow_empty=True),
+            "dhcpd_dns_router": "0" if req.lan_dns1.strip() else "1",
             "wan_dnsenable_x": "1" if req.wan_dns_auto else "0",
             "wan_dns1_x": _validate_ip(req.wan_dns1, allow_empty=True),
             "wan_dns2_x": _validate_ip(req.wan_dns2, allow_empty=True),
             "dnspriv_enable": "1" if req.dot_enabled else "0",
         }
         await self._nvram_apply(pairs, ["dnsmasq"])
+
+    async def set_firewall_logging(self, enabled: bool) -> None:
+        await self._nvram_apply({"fw_log_x": "drop" if enabled else "none"}, ["firewall"])
 
     async def add_static_lease(self, mac: str, ip: str, name: str) -> None:
         if not MAC_REGEX.match(mac):

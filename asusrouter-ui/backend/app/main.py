@@ -11,10 +11,12 @@ from fastapi.staticfiles import StaticFiles
 from .config import load_config
 from .models import (
     ActionResponse,
+    AdGuardToggleRequest,
     ClientBlockRequest,
     ClientLiveDetail,
     ClientRenameRequest,
     DhcpDnsUpdateRequest,
+    FirewallLoggingRequest,
     FirmwareStatus,
     HistoryOverviewResponse,
     LedActionRequest,
@@ -315,6 +317,22 @@ async def settings_port_forward_edit(payload: PortForwardEditRequest) -> ActionR
 async def settings_security(payload: SecurityUpdateRequest) -> ActionResponse:
     try:
         return await router_service.update_security(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/firewall-logging", response_model=ActionResponse)
+async def action_firewall_logging(payload: FirewallLoggingRequest) -> ActionResponse:
+    try:
+        return await router_service.set_firewall_logging(payload.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/adguard-protection", response_model=ActionResponse)
+async def action_adguard_protection(payload: AdGuardToggleRequest) -> ActionResponse:
+    try:
+        return await router_service.set_adguard_protection(payload.enabled)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

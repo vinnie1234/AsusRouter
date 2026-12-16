@@ -5,6 +5,11 @@ import math
 import random
 from .models import (
     AddonsUsbInfo,
+    AdGuardBlockedLog,
+    AdGuardClientStat,
+    AdGuardDomainStat,
+    AdGuardSummary,
+    AiProtectionEvent,
     AiProtectionInfo,
     BridgeInfo,
     ChannelUsageBucket,
@@ -12,6 +17,7 @@ from .models import (
     ConnectionInfo,
     DhcpDnsSettings,
     DhcpStaticLease,
+    FirewallAttackEvent,
     HistoryOverviewResponse,
     KernelStats,
     MeshNode,
@@ -20,6 +26,7 @@ from .models import (
     RouteEntry,
     RouterSettingsBundle,
     RouterSnapshot,
+    SecurityOverview,
     SecuritySettings,
     SpeedTestResult,
     SshStatus,
@@ -47,6 +54,8 @@ class DemoRouterSimulator:
 
     def __init__(self) -> None:
         self.led_enabled = True
+        self.adguard_protection = True
+        self.fw_log_drops = True
         self.tick = 0
         self.start_time = datetime.now(timezone.utc) - timedelta(days=14, hours=7, minutes=22)
 
@@ -446,7 +455,66 @@ class DemoRouterSimulator:
                 entware_total=18,
                 usb_devices=["SanDisk Extreme USB 3.2"],
             ),
-            aiprotection=AiProtectionInfo(enabled=False),
+            aiprotection=AiProtectionInfo(
+                enabled=True,
+                malicious_blocking=True,
+                ips_enabled=True,
+                infected_blocking=True,
+                traffic_analyzer_enabled=True,
+                qos_enabled=True,
+                eula_accepted=True,
+            ),
+            security_overview=SecurityOverview(
+                firewall_dropped_packets=14820 + self.tick * 4,
+                firewall_dropped_bytes=9124800 + self.tick * 2400,
+                dos_dropped_packets=342 + (self.tick // 3),
+                fw_log_drops=self.fw_log_drops,
+                aiprotection_malicious_count=18,
+                aiprotection_ips_count=7,
+                aiprotection_infected_count=0,
+                skynet_blocked_total=0,
+                recent_firewall_drops=[
+                    FirewallAttackEvent(timestamp="10:31:12", src_ip="185.220.101.4", dst_port="22", protocol="TCP", chain="DROP", interface="ppp0"),
+                    FirewallAttackEvent(timestamp="10:29:45", src_ip="45.148.10.92", dst_port="23", protocol="TCP", chain="DROP", interface="ppp0"),
+                    FirewallAttackEvent(timestamp="10:26:03", src_ip="91.196.152.14", dst_port="445", protocol="TCP", chain="DROP", interface="ppp0"),
+                ],
+                recent_aiprotection_events=[
+                    AiProtectionEvent(timestamp="09:42", category="IPS-aanval", target="CVE-2023-1389 probe", client="185.220.101.4", detail="Geblokkeerd"),
+                    AiProtectionEvent(timestamp="08:15", category="Gevaarlijke site", target="track-click.mal-demo.invalid", client="192.168.50.45", detail="Blocked"),
+                ],
+                adguard=AdGuardSummary(
+                    available=True,
+                    running=True,
+                    protection_enabled=self.adguard_protection,
+                    safebrowsing_enabled=True,
+                    version="v0.107.80",
+                    total_queries=18420 + self.tick * 3,
+                    blocked_filtering=3892 + self.tick,
+                    blocked_safebrowsing=14,
+                    blocked_parental=0,
+                    blocked_total=3906 + self.tick,
+                    blocked_ratio_pct=21.2,
+                    rules_count=206438,
+                    avg_processing_ms=6.4,
+                    hourly_queries=[420, 380, 310, 290, 280, 340, 520, 810, 1120, 1340, 1280, 1190, 980, 1050, 1180, 1290, 1410, 1350, 1220, 960, 810, 690, 540, 480],
+                    hourly_blocked=[82, 74, 61, 58, 54, 68, 112, 178, 240, 295, 272, 248, 210, 224, 250, 278, 305, 292, 260, 198, 165, 142, 108, 96],
+                    top_blocked_domains=[
+                        AdGuardDomainStat(domain="pagead2.googlesyndication.com", count=842),
+                        AdGuardDomainStat(domain="metrics.icloud.com", count=615),
+                        AdGuardDomainStat(domain="graph.instagram.com", count=490),
+                        AdGuardDomainStat(domain="doubleclick.net", count=412),
+                    ],
+                    top_clients=[
+                        AdGuardClientStat(name="MacBook-Pro", ip="192.168.50.45", queries=6420, blocked=1420),
+                        AdGuardClientStat(name="Apple TV Woonkamer", ip="192.168.50.88", queries=4120, blocked=1180),
+                        AdGuardClientStat(name="Google-Home", ip="192.168.50.115", queries=2890, blocked=640),
+                    ],
+                    recent_blocked=[
+                        AdGuardBlockedLog(timestamp="2026-12-16T10:31:00Z", domain="doubleclick.net", client="MacBook-Pro", reason="FilteredBlackList", rule="||doubleclick.net^"),
+                        AdGuardBlockedLog(timestamp="2026-12-16T10:30:18Z", domain="app-measurement.com", client="Apple TV Woonkamer", reason="FilteredBlackList", rule="||app-measurement.com^"),
+                    ],
+                ),
+            ),
             traffic=TrafficOverview(
                 source="demo",
                 total_down_bytes=58_400_000_000,

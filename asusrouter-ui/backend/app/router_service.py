@@ -11,6 +11,7 @@ from typing import Any, Optional
 import aiohttp
 import httpx
 
+from .adguard_service import AdGuardService
 from .config import AppConfig
 from .demo_data import DemoRouterSimulator
 from .firmware_service import FirmwareService
@@ -18,6 +19,7 @@ from .history_service import HistoryService
 from .models import (
     ActionResponse,
     AddonsUsbInfo,
+    AdGuardSummary,
     AiProtectionInfo,
     ChannelUsageBucket,
     ClientConnectionEntry,
@@ -39,6 +41,7 @@ from .models import (
     RadioStatus,
     RouterSettingsBundle,
     RouterSnapshot,
+    SecurityOverview,
     SecurityUpdateRequest,
     SpeedTestResult,
     SshStatus,
@@ -139,6 +142,7 @@ class RouterService:
         self.ssh = SshService(config)
         self.firmware = FirmwareService()
         self.history = HistoryService()
+        self.adguard = AdGuardService(config)
         self.force_demo_override: Optional[bool] = None
 
         self._session: Optional[aiohttp.ClientSession] = None
@@ -361,6 +365,7 @@ class RouterService:
                 fw_data,
                 sysinfo_data,
                 ssh_result,
+                adguard_summary,
             ) = await asyncio.gather(
                 self._fetch_domain(router, "CLIENTS"),
                 self._fetch_domain(router, "WLAN"),
@@ -377,6 +382,7 @@ class RouterService:
                 self._fetch_domain(router, "FIRMWARE"),
                 self._fetch_domain(router, "SYSINFO", "DEVICEMAP"),
                 self.ssh.get_extras(),
+                self.adguard.get_summary(),
             )
             self._heavy_cache = {
                 "clients_data": clients_data if clients_data else self._heavy_cache.get("clients_data"),
@@ -393,6 +399,7 @@ class RouterService:
                 "boottime_data": boottime_data if boottime_data is not None else self._heavy_cache.get("boottime_data"),
                 "fw_data": fw_data if fw_data is not None else self._heavy_cache.get("fw_data"),
                 "sysinfo_data": sysinfo_data if sysinfo_data is not None else self._heavy_cache.get("sysinfo_data"),
+                "adguard_summary": adguard_summary,
                 "ssh_result": ssh_result,
             }
             self._last_heavy_fetch = mono_now
@@ -518,6 +525,24 @@ class RouterService:
         kernel_stats: KernelStats = ssh_extras.get("kernel") or KernelStats()
         addons_usb: AddonsUsbInfo = ssh_extras.get("addons_usb") or AddonsUsbInfo()
         aiprotection: AiProtectionInfo = ssh_extras.get("aiprotection") or AiProtectionInfo(enabled=False)
+        sec_overview: SecurityOverview = (
+            ssh_extras.get("security_overview").model_copy(deep=True)
+            if ssh_extras.get("security_overview") is not None
+            else SecurityOverview()
+        )
+        ag_summary: AdGuardSummary = self._heavy_cache.get("adguard_summary") or AdGuardSummary()
+        if ag_summary.available:
+            ip_to_name = {c.ip: c.name for c in clients if c.ip and c.ip != "—" and c.name}
+            enriched_clients = [
+                c.model_copy(update={"name": ip_to_name.get(c.ip, c.name)})
+                for c in ag_summary.top_clients
+            ]
+            enriched_logs = [
+                l.model_copy(update={"client": ip_to_name.get(l.client, l.client)})
+                for l in ag_summary.recent_blocked
+            ]
+            ag_summary = ag_summary.model_copy(update={"top_clients": enriched_clients, "recent_blocked": enriched_logs})
+        sec_overview.adguard = ag_summary
         traffic_overview: TrafficOverview = (
             ssh_extras.get("bwdpi_traffic") or self.history.get_conntrack_traffic_overview()
         )
@@ -601,6 +626,7 @@ class RouterService:
             kernel=kernel_stats,
             addons_usb=addons_usb,
             aiprotection=aiprotection,
+            security_overview=sec_overview,
             traffic=traffic_overview,
             wifi_tech=wifi_tech,
             last_speedtest=last_speedtest,
@@ -1823,6 +1849,33 @@ class RouterService:
         await self.ssh.update_security(req)
         await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message="Firewall & beveiliging opgeslagen")
+
+    async def set_firewall_logging(self, enabled: bool) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.fw_log_drops = enabled
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"Firewall drop-logging {'ingeschakeld' if enabled else 'uitgeschakeld'} (demo)")
+
+        await self.ssh.set_firewall_logging(enabled)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(
+            ok=True,
+            message=f"Firewall drop-logging {'ingeschakeld' if enabled else 'uitgeschakeld'}",
+        )
+
+    async def set_adguard_protection(self, enabled: bool) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.adguard_protection = enabled
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"AdGuard bescherming {'ingeschakeld' if enabled else 'gepauzeerd'} (demo)")
+
+        summary = await self.adguard.set_protection(enabled)
+        self._heavy_cache["adguard_summary"] = summary
+        await self.refresh_once(force_heavy=False)
+        return ActionResponse(
+            ok=True,
+            message=f"AdGuard Home ad-blocking {'ingeschakeld' if enabled else 'gepauzeerd'}",
+        )
 
     async def update_wlan_config(self, req: WlanEditRequest) -> ActionResponse:
         if self.is_demo_mode:
