@@ -36,6 +36,41 @@ export interface DeviceActivitySummary {
 export function classifyDomain(rawDomain: string): DomainIntel {
   const d = (rawDomain || '').toLowerCase().replace(/\.$/, '');
 
+  if (d.includes('macadam.app')) {
+    return {
+      service: 'Macadam (Stappen / Game)',
+      category: 'app',
+      categoryLabel: 'App / Game',
+      tone: 'sky',
+      explanation:
+        'Macadam stappenteller- & beloningsapp (laadt advertenties via AppLovin, Metica, Moloco & BidMachine).',
+    };
+  }
+  if (d.includes('polarsteps.com')) {
+    return {
+      service: 'Polarsteps',
+      category: 'app',
+      categoryLabel: 'Reis-app',
+      tone: 'sky',
+      explanation:
+        'Polarsteps reisdagboek & kaarten (gebruikt ook Mapbox voor kaarten).',
+    };
+  }
+  if (
+    d.includes('bidmachine.io') ||
+    d.includes('blueduckredapple.com') ||
+    d.includes('thecatmachine.com') ||
+    d.includes('everestop.io')
+  ) {
+    return {
+      service: 'BidMachine Ads',
+      category: 'ads',
+      categoryLabel: 'Reclame-SDK',
+      tone: 'rose',
+      explanation:
+        'Mobiele reclamebeurs (vaak gebruikt binnen AppLovin MAX door apps/games zoals Macadam).',
+    };
+  }
   if (d.includes('applovin.com') || d.includes('applvn.com')) {
     return {
       service: 'AppLovin',
@@ -43,7 +78,7 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       categoryLabel: 'Reclame-SDK',
       tone: 'rose',
       explanation:
-        'Mobiel reclamenetwerk in gratis games en apps (banners & video-ads). Veilig te blokkeren.',
+        'Mobiel reclamenetwerk in gratis games en beloningsapps (banners & video-ads). Veilig te blokkeren.',
     };
   }
   if (d.includes('metica.com')) {
@@ -53,7 +88,7 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       categoryLabel: 'Game-advertenties',
       tone: 'rose',
       explanation:
-        'Advertentieveiling voor mobiele spelletjes (vaak gekoppeld aan AppLovin). Wijst meestal op een openstaande game.',
+        'Advertentieveiling voor mobiele apps & games (vaak gekoppeld aan AppLovin MAX).',
     };
   }
   if (d.includes('moloco.com')) {
@@ -63,7 +98,7 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       categoryLabel: 'Reclame-SDK',
       tone: 'rose',
       explanation:
-        'Mobiel advertentienetwerk dat gerichte in-app reclame en app-installaties afhandelt.',
+        'Mobiel advertentienetwerk dat in-app videoreclame en banners aanbiedt.',
     };
   }
   if (
@@ -82,6 +117,40 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       tone: 'rose',
       explanation:
         'In-game reclame-SDK voor video- en banneradvertenties in mobiele spelletjes.',
+    };
+  }
+  if (
+    d.includes('supercell') ||
+    d.includes('roblox') ||
+    d.includes('king.com') ||
+    d.includes('niantic') ||
+    d.includes('voodoo.io') ||
+    d.includes('playrix') ||
+    d.includes('zynga') ||
+    d.includes('scopely') ||
+    d.includes('habby') ||
+    d.includes('mojang')
+  ) {
+    const brand =
+      d.includes('supercell')
+        ? 'Supercell (Clash / Brawl Stars)'
+        : d.includes('roblox')
+          ? 'Roblox'
+          : d.includes('niantic')
+            ? 'Niantic (Pokémon GO / Monster Hunter)'
+            : d.includes('king.com')
+              ? 'King (Candy Crush)'
+              : d.includes('playrix')
+                ? 'Playrix (Gardenscapes / Township)'
+                : d.includes('voodoo')
+                  ? 'Voodoo Games'
+                  : 'Mobiele Game';
+    return {
+      service: brand,
+      category: 'app',
+      categoryLabel: 'Game',
+      tone: 'sky',
+      explanation: `Directe spelserver van ${brand}.`,
     };
   }
   if (
@@ -110,7 +179,7 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       categoryLabel: 'Kaart & Locatie',
       tone: 'amber',
       explanation:
-        'Achtergrond-telemetrie van een app met ingebouwde kaart (navigatie, OV, weer, sport of bezorg-app).',
+        'Achtergrond-telemetrie van een app met ingebouwde kaart (bijv. Macadam, Polarsteps, navigatie, OV of sport).',
     };
   }
   if (d.includes('moengage.com')) {
@@ -126,7 +195,8 @@ export function classifyDomain(rawDomain: string): DomainIntel {
   if (
     d.includes('app-measurement.com') ||
     d.includes('crashlytics') ||
-    d.includes('firebaseremoteconfig')
+    d.includes('firebaseremoteconfig') ||
+    d.includes('firebase')
   ) {
     return {
       service: 'Firebase Analytics',
@@ -152,7 +222,16 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       categoryLabel: 'Tracking / Analytics',
       tone: 'amber',
       explanation:
-        'Meet hoe vaak schermen worden geopend of via welke advertentie een app is geïnstalleerd.',
+        'Meet hoe vaak schermen worden geopend, fouten optreden of via welke advertentie een app is geïnstalleerd.',
+    };
+  }
+  if (d.includes('onetrust.io') || d.includes('cookielaw.org')) {
+    return {
+      service: 'OneTrust Cookiebanner',
+      category: 'tracker',
+      categoryLabel: 'Consent-SDK',
+      tone: 'neutral',
+      explanation: 'Cookie- & privacytoestemmingsvenster binnen websites of apps.',
     };
   }
   if (d.includes('netflix.com') || d.includes('nflxvideo.net')) {
@@ -165,6 +244,44 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       explanation: isLog
         ? 'Netflix kijkgedrag- & foutlogs (vooral vanaf Smart TV). Streamen blijft werken als dit geblokkeerd is.'
         : 'Netflix video- en app-verbindingen.',
+    };
+  }
+  if (d.includes('npoplayer.nl') || d.includes('npostart.nl')) {
+    return {
+      service: 'NPO Start',
+      category: 'media',
+      categoryLabel: 'Streaming',
+      tone: 'sky',
+      explanation: 'NPO Start videospeler en programma-streams.',
+    };
+  }
+  if (d.includes('ing.nl') || d.includes('ing.com')) {
+    return {
+      service: 'ING Bankieren',
+      category: 'app',
+      categoryLabel: 'Bankieren',
+      tone: 'emerald',
+      explanation: 'Mobiel bankieren via de ING-app.',
+    };
+  }
+  if (d.includes('vodafone') || d.includes('ziggo.io') || d.includes('priority.nl')) {
+    return {
+      service: 'Vodafone / Ziggo',
+      category: d.includes('blueconic') ? 'tracker' : 'app',
+      categoryLabel: d.includes('blueconic') ? 'Profiel-tracking' : 'Provider App',
+      tone: d.includes('blueconic') ? 'amber' : 'sky',
+      explanation: d.includes('blueconic')
+        ? 'VodafoneZiggo klantprofiel & marketing-tracking.'
+        : 'Vodafone / Ziggo / Priority app.',
+    };
+  }
+  if (d.includes('weather.com')) {
+    return {
+      service: 'Weer-app',
+      category: 'app',
+      categoryLabel: 'Weer',
+      tone: 'sky',
+      explanation: 'Weersvoorspellingen (ook voor ingebouwde telefoon-widgets).',
     };
   }
   if (d.includes('samsungqbe.com')) {
@@ -184,7 +301,10 @@ export function classifyDomain(rawDomain: string): DomainIntel {
     d.includes('samsungconsent.com') ||
     d.includes('samsungrs.com') ||
     d.includes('samsung-gamelauncher.com') ||
-    d.includes('pushmessage.samsung.com')
+    d.includes('pushmessage.samsung.com') ||
+    d.includes('samsungapis.com') ||
+    d.includes('samsung.com') ||
+    d.includes('samsungmobile.com')
   ) {
     return {
       service: 'Samsung Galaxy / TV',
@@ -193,7 +313,7 @@ export function classifyDomain(rawDomain: string): DomainIntel {
       tone: 'sky',
       explanation: d.includes('gamelauncher')
         ? 'Samsung Gaming Hub (houdt game-iconen en aanbevelingen bij op Samsung-telefoons).'
-        : 'Samsung Galaxy Store, cloud-synchronisatie of systeemupdates op de achtergrond.',
+        : 'Samsung Galaxy Store, account-, cloud-synchronisatie of systeemupdates.',
     };
   }
   if (d.includes('whatsapp.net') || d.includes('whatsapp.com')) {
@@ -342,10 +462,8 @@ export function classifyDomain(rawDomain: string): DomainIntel {
     };
   }
 
-  // Heuristic fallback for unknown domains
   const parts = d.split('.').filter(Boolean);
-  const baseName =
-    parts.length >= 2 ? parts[parts.length - 2] : d || 'Onbekend';
+  const baseName = parts.length >= 2 ? parts[parts.length - 2] : d || 'Onbekend';
   const prettyBrand = baseName.charAt(0).toUpperCase() + baseName.slice(1);
 
   if (/ad[sx]?|banner|bid|promo|sponsor/.test(d)) {
@@ -379,6 +497,9 @@ export function classifyDomain(rawDomain: string): DomainIntel {
 export function summarizeDeviceActivity(logs: ClientAdGuardLog[]): DeviceActivitySummary {
   const byService = new Map<string, DeviceServiceGroup>();
 
+  const adTimestamps: number[] = [];
+  const appEvents: Array<{ service: string; ts: number; domain: string }> = [];
+
   for (const log of logs) {
     const intel = classifyDomain(log.domain);
     const existing = byService.get(intel.service);
@@ -395,30 +516,80 @@ export function summarizeDeviceActivity(logs: ClientAdGuardLog[]): DeviceActivit
         explanation: intel.explanation,
       });
     }
+
+    const ts = Date.parse(log.timestamp);
+    if (!Number.isNaN(ts)) {
+      if (intel.category === 'ads') {
+        adTimestamps.push(ts);
+      } else if (
+        (intel.category === 'app' || intel.category === 'media') &&
+        !['Amazon / AWS Cloud', 'WhatsApp', 'Microsoft Outlook / Mail', 'Netflix'].includes(
+          intel.service
+        )
+      ) {
+        appEvents.push({ service: intel.service, ts, domain: log.domain });
+      }
+    }
   }
 
   const services = Array.from(byService.values()).sort(
     (a, b) => b.blocked - a.blocked || b.total - a.total
   );
 
+  // Correlate app calls that occurred within +-120s of an ad request
+  const correlatedApps = new Map<string, { count: number; sampleTime: string }>();
+  for (const ev of appEvents) {
+    const hasNearbyAd = adTimestamps.some((adTs) => Math.abs(adTs - ev.ts) <= 120_000);
+    if (hasNearbyAd) {
+      const prev = correlatedApps.get(ev.service);
+      if (!prev) {
+        correlatedApps.set(ev.service, {
+          count: 1,
+          sampleTime: new Date(ev.ts).toLocaleTimeString('nl-NL', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        });
+      } else {
+        prev.count += 1;
+      }
+    }
+  }
+
   const insights: string[] = [];
   const serviceNames = new Set(services.map((s) => s.service));
 
-  const adSdks = ['AppLovin', 'Metica (Game Ads)', 'Moloco Ads', 'Game Ad Network'].filter((n) =>
-    serviceNames.has(n)
-  );
+  const corrList = Array.from(correlatedApps.entries())
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 3);
+  if (corrList.length > 0 && adTimestamps.length > 0) {
+    const namesText = corrList
+      .map(([name, info]) => `${name} (${info.sampleTime})`)
+      .join(', ');
+    insights.push(
+      `Tijdscorrelatie (binnen ±2 min rondom reclame-aanvragen): ${namesText} — grote kans dat deze app(s) de advertenties oproepen.`
+    );
+  }
+
+  const adSdks = [
+    'AppLovin',
+    'Metica (Game Ads)',
+    'Moloco Ads',
+    'BidMachine Ads',
+    'Game Ad Network',
+  ].filter((n) => serviceNames.has(n));
   if (adSdks.length > 0) {
     const adBlocked = services
       .filter((s) => adSdks.includes(s.service))
       .reduce((sum, s) => sum + s.blocked, 0);
     insights.push(
-      `Veel reclame-verkeer (${adBlocked}× geblokkeerd via ${adSdks.join(' + ')}): typisch een gratis mobiel spelletje dat op de voor- of achtergrond advertenties probeert te laden.`
+      `Reclame-SDK's (${adBlocked}× geblokkeerd via ${adSdks.join(' + ')}): hoort bij een gratis game of beloningsapp (zoals Macadam) die doorlopend advertenties probeert voor te laden.`
     );
   }
 
   if (serviceNames.has('Mapbox')) {
     insights.push(
-      'Mapbox gedetecteerd: een app met ingebouwde kaart (OV, navigatie, weer, bezorg- of sport-app) stuurt op de achtergrond kaarttelemetrie.'
+      'Mapbox gedetecteerd: kaarttelemetrie van een app met kaartweergave (bijv. Macadam, Polarsteps, OV, weer of navigatie).'
     );
   }
 
@@ -427,12 +598,6 @@ export function summarizeDeviceActivity(logs: ClientAdGuardLog[]): DeviceActivit
   );
   if (socialApps.length > 0) {
     insights.push(`Actieve communicatie & social media: ${socialApps.join(', ')}.`);
-  }
-
-  if (serviceNames.has('Netflix')) {
-    insights.push(
-      'Netflix-verkeer gevonden (meestal Smart TV-telemetrie of pushlogs; blokkeren stoort het kijken niet).'
-    );
   }
 
   if (insights.length === 0 && services.length > 0) {
