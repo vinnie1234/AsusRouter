@@ -524,7 +524,7 @@ export function ClientDetailDrawer({
                   <>
                     <div className="grid grid-cols-3 gap-2 text-center">
                       <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-2.5">
-                        <div className="text-[10px] text-slate-400">Recent (250 max)</div>
+                        <div className="text-[10px] text-slate-400">Opgehaalde queries</div>
                         <div className="mt-0.5 text-sm font-bold tabular-nums text-white">
                           {dnsReport.totalLoaded}
                         </div>

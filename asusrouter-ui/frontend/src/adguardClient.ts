@@ -62,7 +62,7 @@ export async function fetchAdGuardViaIngress(
     fetchJson(`${base}/control/stats`),
     fetchJson(`${base}/control/filtering/status`),
     fetchJson(`${base}/control/safebrowsing/status`),
-    fetchJson(`${base}/control/querylog?limit=250&response_status=blocked`),
+    fetchJson(`${base}/control/querylog?limit=1000&response_status=blocked`),
   ]);
 
   const ipToName = new Map<string, string>();
@@ -178,7 +178,7 @@ export async function fetchClientAdGuardViaIngress(
 ): Promise<ClientAdGuardReport> {
   const base = ingressEntry.replace(/\/+$/, '');
   const query = encodeURIComponent(clientIp);
-  const raw = await fetchJson(`${base}/control/querylog?limit=250&search=${query}`);
+  const raw = await fetchJson(`${base}/control/querylog?limit=1000&search=${query}`);
   if (!raw) {
     throw new Error('Kon DNS-querylog niet ophalen.');
   }
