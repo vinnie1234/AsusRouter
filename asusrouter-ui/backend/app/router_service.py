@@ -1085,8 +1085,6 @@ class RouterService:
 
         latency_ms = await self._probe_tcp_ms("speed.cloudflare.com", 443, timeout=3.0)
         loop = asyncio.get_running_loop()
-        dl_bytes = 20_000_000
-        ul_bytes = 5_000_000
         cf_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Origin": "https://speed.cloudflare.com",
@@ -1097,43 +1095,117 @@ class RouterService:
         dl_mbps = 0.0
         ul_mbps = 0.0
 
-        async with httpx.AsyncClient(timeout=25.0, headers=cf_headers, follow_redirects=True) as client:
+        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=6.0),
+            headers=cf_headers,
+            follow_redirects=True,
+            limits=limits,
+        ) as client:
             download_candidates = [
-                ("Cloudflare", f"https://speed.cloudflare.com/__down?bytes={dl_bytes}"),
-                ("OVH Europe", "https://proof.ovh.net/files/10Mb.dat"),
+                (
+                    "Cloudflare",
+                    "https://speed.cloudflare.com/__down?bytes=50000000",
+                    "https://speed.cloudflare.com/__down?bytes=16384",
+                    {},
+                ),
+                (
+                    "OVH Europe",
+                    "https://proof.ovh.net/files/100Mb.dat",
+                    "https://proof.ovh.net/files/10Mb.dat",
+                    {"Range": "bytes=0-16383"},
+                ),
             ]
+            selected_dl_url: str | None = None
             last_exc: Exception | None = None
-            for srv_label, dl_url in download_candidates:
+            for srv_label, dl_url, probe_url, probe_headers in download_candidates:
                 try:
-                    t0 = loop.time()
-                    async with client.stream("GET", dl_url) as resp:
-                        resp.raise_for_status()
-                        received = 0
-                        async for chunk in resp.aiter_bytes():
-                            received += len(chunk)
-                            if (loop.time() - t0) > 8.0:
-                                break
-                    dl_elapsed = max(0.05, loop.time() - t0)
-                    dl_mbps = round((received * 8) / dl_elapsed / 1_000_000, 1)
-                    server_name = srv_label
+                    probe_resp = await client.get(probe_url, headers=probe_headers)
+                    probe_resp.raise_for_status()
+                    server_name = f"{srv_label} (6×)"
+                    selected_dl_url = dl_url
                     last_exc = None
                     break
                 except Exception as exc:
                     last_exc = exc
-            if last_exc is not None:
-                raise last_exc
+            if last_exc is not None or not selected_dl_url:
+                raise last_exc or RuntimeError("Geen speedtest downloadserver beschikbaar.")
+
+            dl_duration = 5.0
+            warmup_s = 0.7
+            total_dl = 0
+            stop_dl = False
+            t_dl_start = loop.time()
+
+            async def dl_worker() -> None:
+                nonlocal total_dl
+                while not stop_dl and (loop.time() - t_dl_start) < (dl_duration + 0.5):
+                    try:
+                        async with client.stream("GET", selected_dl_url) as resp:
+                            resp.raise_for_status()
+                            async for chunk in resp.aiter_bytes(chunk_size=131072):
+                                total_dl += len(chunk)
+                                if stop_dl or (loop.time() - t_dl_start) >= dl_duration:
+                                    return
+                    except Exception:
+                        return
+
+            dl_workers = [asyncio.create_task(dl_worker()) for _ in range(6)]
+            t_warmup_mark: float | None = None
+            bytes_warmup_mark = 0
+            while True:
+                await asyncio.sleep(0.15)
+                elapsed = loop.time() - t_dl_start
+                if t_warmup_mark is None and elapsed >= warmup_s:
+                    t_warmup_mark = loop.time()
+                    bytes_warmup_mark = total_dl
+                if elapsed >= dl_duration or all(w.done() for w in dl_workers):
+                    break
+            stop_dl = True
+            t_dl_end = loop.time()
+            await asyncio.gather(*dl_workers, return_exceptions=True)
+
+            if total_dl <= 0:
+                raise RuntimeError("Download-meting gaf geen data terug.")
+
+            sustained_bytes = total_dl - bytes_warmup_mark
+            sustained_sec = (t_dl_end - t_warmup_mark) if t_warmup_mark is not None else 0.0
+            if t_warmup_mark is not None and sustained_bytes > 0 and sustained_sec > 0.4:
+                dl_mbps = round((sustained_bytes * 8) / sustained_sec / 1_000_000, 1)
+            else:
+                dl_elapsed = max(0.05, t_dl_end - t_dl_start)
+                dl_mbps = round((total_dl * 8) / dl_elapsed / 1_000_000, 1)
 
             try:
-                t1 = loop.time()
-                payload = b"0" * ul_bytes
-                up_resp = await client.post(
-                    "https://speed.cloudflare.com/__up",
-                    content=payload,
-                    headers={"Content-Type": "application/octet-stream"},
-                )
-                up_resp.raise_for_status()
-                ul_elapsed = max(0.05, loop.time() - t1)
-                ul_mbps = round((ul_bytes * 8) / ul_elapsed / 1_000_000, 1)
+                async def ul_warmup() -> None:
+                    r = await client.post(
+                        "https://speed.cloudflare.com/__up",
+                        content=b"0" * 32768,
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                    r.raise_for_status()
+
+                await asyncio.gather(*(ul_warmup() for _ in range(4)))
+
+                ul_chunk = b"0" * 2_000_000
+                ul_total = 0
+                ul_duration = 4.5
+                t_ul_start = loop.time()
+
+                async def ul_worker() -> None:
+                    nonlocal ul_total
+                    while (loop.time() - t_ul_start) < ul_duration:
+                        r = await client.post(
+                            "https://speed.cloudflare.com/__up",
+                            content=ul_chunk,
+                            headers={"Content-Type": "application/octet-stream"},
+                        )
+                        r.raise_for_status()
+                        ul_total += len(ul_chunk)
+
+                await asyncio.gather(*(ul_worker() for _ in range(4)), return_exceptions=True)
+                ul_elapsed = max(0.1, loop.time() - t_ul_start)
+                ul_mbps = round((ul_total * 8) / ul_elapsed / 1_000_000, 1)
             except Exception:
                 # If upload fails on secondary ISP proxies, still return measured download & latency
                 ul_mbps = 0.0
