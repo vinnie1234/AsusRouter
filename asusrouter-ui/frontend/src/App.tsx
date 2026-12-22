@@ -297,8 +297,20 @@ export default function App() {
                 </span>
               </div>
               {snapshot.ssh.enabled && !snapshot.ssh.connected && snapshot.ssh.error && (
-                <div className="mt-1 truncate text-[10px] text-rose-400" title={snapshot.ssh.error}>
-                  {snapshot.ssh.error}
+                <div className="mt-1 space-y-1.5">
+                  <div className="text-[10px] leading-snug text-rose-400" title={snapshot.ssh.error}>
+                    {snapshot.ssh.error}
+                  </div>
+                  {snapshot.ssh.error.toLowerCase().includes('host key') && (
+                    <button
+                      type="button"
+                      disabled={busyKey === 'ssh-trust'}
+                      onClick={() => runAction('ssh-trust', () => api.resetSshHostKey())}
+                      className="w-full cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      {busyKey === 'ssh-trust' ? 'Bevestigen...' : 'Nieuwe sleutel vertrouwen'}
+                    </button>
+                  )}
                 </div>
               )}
               <div className="mt-1 tabular-nums text-[11px] text-slate-500">
@@ -555,6 +567,9 @@ export default function App() {
                 onReboot={() => runAction('reboot', () => api.rebootRouter())}
                 onSaveSystemConfig={(payload) =>
                   runAction('sys-config', () => api.saveSystemConfig(payload))
+                }
+                onResetSshHostKey={() =>
+                  runAction('ssh-trust', () => api.resetSshHostKey())
                 }
               />
             )}

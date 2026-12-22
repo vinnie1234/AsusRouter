@@ -1949,6 +1949,18 @@ class RouterService:
             message=f"AdGuard Home ad-blocking {'ingeschakeld' if enabled else 'gepauzeerd'}",
         )
 
+    async def reset_ssh_host_key(self) -> ActionResponse:
+        if self.is_demo_mode:
+            await self.refresh_once()
+            return ActionResponse(ok=True, message="SSH host key vernieuwd (demo)")
+
+        fp = await self.ssh.reset_host_key()
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(
+            ok=True,
+            message=f"Nieuwe router SSH host key geaccepteerd ({fp})",
+        )
+
     async def update_wlan_config(self, req: WlanEditRequest) -> ActionResponse:
         if self.is_demo_mode:
             for w in self.demo.wlans:

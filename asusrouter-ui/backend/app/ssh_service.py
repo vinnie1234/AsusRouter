@@ -225,13 +225,26 @@ class SshService:
             if KNOWN_HOST_PATH.exists():
                 pinned = KNOWN_HOST_PATH.read_text(encoding="utf-8").strip()
                 if pinned and pinned != pub:
+                    fp = _fingerprint(server_key)
                     raise RuntimeError(
-                        "Router SSH host key gewijzigd! Controleer je LAN-router voordat je doorgaat."
+                        f"Router SSH host key gewijzigd ({fp})! Controleer je LAN-router voordat je doorgaat."
                     )
             else:
                 KNOWN_HOST_PATH.write_text(pub + "\n", encoding="utf-8")
         except PermissionError:
             pass
+
+    async def reset_host_key(self) -> str:
+        if not self.config.ssh_enabled:
+            raise RuntimeError("SSH is uitgeschakeld in de App-configuratie.")
+        try:
+            if KNOWN_HOST_PATH.exists():
+                KNOWN_HOST_PATH.unlink()
+        except OSError as exc:
+            raise RuntimeError(f"Kon opgeslagen SSH-sleutel niet verwijderen: {exc}") from exc
+        self._last_error = None
+        await self._run_command("echo ok")
+        return self._last_fingerprint or "OK"
 
     async def get_extras(self) -> tuple[SshStatus, dict]:
         if not self.config.ssh_enabled:

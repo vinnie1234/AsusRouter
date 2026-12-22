@@ -289,6 +289,11 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
+  resetSshHostKey: () =>
+    request<ActionResponse>('actions/ssh-reset-host-key', {
+      method: 'POST',
+    }),
+
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(
       enabled === undefined ? 'demo/toggle' : `demo/toggle?enabled=${enabled}`,

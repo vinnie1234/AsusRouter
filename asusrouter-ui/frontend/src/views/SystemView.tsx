@@ -28,6 +28,7 @@ export function SystemView({
   onRestartService,
   onReboot,
   onSaveSystemConfig,
+  onResetSshHostKey,
 }: {
   snapshot: RouterSnapshot;
   firmware: FirmwareStatus | null;
@@ -41,6 +42,7 @@ export function SystemView({
     reboot_schedule_enabled: boolean;
     smart_connect: boolean;
   }) => void;
+  onResetSshHostKey: () => void;
 }) {
   const { system, ssh, connection, settings, addons_usb } = snapshot;
   const sshReady = settings.loaded_via_ssh || connection.mode === 'demo';
@@ -463,8 +465,28 @@ export function SystemView({
             {logsError}
           </div>
         ) : ssh.enabled && !ssh.connected && ssh.error ? (
-          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-            <strong>SSH verbindingsfout:</strong> {ssh.error}
+          <div className="space-y-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+            <div>
+              <strong>SSH verbindingsfout:</strong> {ssh.error}
+            </div>
+            {ssh.error.toLowerCase().includes('host key') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rose-500/20 pt-3">
+                <span className="text-[11px] text-rose-200/80">
+                  Is je router recent bijgewerkt, herstart of is SSH opnieuw ingesteld op{' '}
+                  <code className="text-white">{snapshot.connection.router_host}</code>? Accepteer
+                  dan de nieuwe vingerafdruk.
+                  {ssh.host_fingerprint ? ` (${ssh.host_fingerprint})` : ''}
+                </span>
+                <button
+                  type="button"
+                  disabled={busyKey === 'ssh-trust'}
+                  onClick={onResetSshHostKey}
+                  className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  {busyKey === 'ssh-trust' ? 'Bevestigen...' : 'Nieuwe sleutel vertrouwen'}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="max-h-72 overflow-auto rounded-xl border border-slate-800 bg-[#07090D] p-3 font-mono text-[11px] leading-relaxed text-slate-300">

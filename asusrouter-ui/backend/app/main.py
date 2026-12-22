@@ -337,6 +337,14 @@ async def action_adguard_protection(payload: AdGuardToggleRequest) -> ActionResp
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/actions/ssh-reset-host-key", response_model=ActionResponse)
+async def action_ssh_reset_host_key() -> ActionResponse:
+    try:
+        return await router_service.reset_ssh_host_key()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/settings/system", response_model=ActionResponse)
 async def settings_system(payload: SystemConfigUpdateRequest) -> ActionResponse:
     try:
