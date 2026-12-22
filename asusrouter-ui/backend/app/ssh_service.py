@@ -147,6 +147,18 @@ def _infer_service_and_org(proto: str, port: str, hostname: str | None, dst_ip: 
     return service, org
 
 
+def _to_int(val: object, default: int | None = None) -> int | None:
+    if val is None:
+        return default
+    s = str(val).strip()
+    if not s:
+        return default
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return default
+
+
 def _normalize_private_key(raw: str) -> str:
     text = raw.strip()
     if "\\n" in text and "\n" not in text:
