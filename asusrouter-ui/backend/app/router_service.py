@@ -1006,17 +1006,25 @@ class RouterService:
                 raw_desc = str(_get(raw, "description", "name", default="")).strip()
                 default_name = f"{label} {unit_int}"
                 meta_desc = str(m.get("description") or "").strip()
-                display_name = meta_desc or (raw_desc if raw_desc and raw_desc != default_name else default_name)
+                is_raw_default = raw_desc.lower() in {
+                    "",
+                    default_name.lower(),
+                    f"client {unit_int}",
+                    f"server {unit_int}",
+                }
+                display_name = meta_desc or (default_name if is_raw_default else raw_desc)
                 remote_val = self._fmt_vpn_field(_get(raw, "remote", "server_address")) or m.get("remote")
                 ip_val = self._fmt_vpn_field(_get(raw, "ip", "local_ip", "address")) or m.get("ip")
                 is_server = kind in ("openvpn_server", "wireguard_server")
-                configured = bool(
-                    m.get("configured")
-                    or enabled
-                    or remote_val
-                    or (raw_desc and raw_desc != default_name)
-                    or state_low == "error"
-                )
+                if vid in meta_map:
+                    configured = bool(m.get("configured")) or enabled
+                else:
+                    configured = bool(
+                        enabled
+                        or (remote_val if not is_server else False)
+                        or (not is_raw_default)
+                        or state_low == "error"
+                    )
                 items.append(
                     VpnItem(
                         id=vid,
@@ -1856,7 +1864,7 @@ class RouterService:
                 content="client\ndev tun\nproto udp\nremote example.asuscomm.com 1194\nresolv-retry infinite\nnobind\nauth-user-pass\n",
             )
 
-        snap = self.latest_snapshot
+        snap = self._latest_snapshot
         wan_ip = snap.wan.ddns_host or (snap.wan.wan_ip if snap.wan.wan_ip not in ("—", "") else None) if snap else None
         filename, content, fmt = await self.ssh.export_vpn_config(vpn_id, fallback_wan_ip=wan_ip)
         return VpnExportResponse(id=vpn_id, filename=filename, content=content, format=fmt)  # type: ignore[arg-type]

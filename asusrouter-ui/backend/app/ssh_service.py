@@ -281,7 +281,7 @@ class SshService:
             "done; "
             "echo '===ENTWARE==='; [ -d /opt/bin ] && echo 1 || echo 0; "
             "echo '===EXTENDNO==='; nvram get extendno 2>/dev/null; "
-            "echo '===VPNDIR==='; cat /jffs/openvpn/vpndirector_rulelist 2>/dev/null || nvram get vpndirector_rulelist 2>/dev/null; "
+            "echo '===VPNDIR==='; { cat /jffs/openvpn/vpndirector_rulelist 2>/dev/null || nvram get vpndirector_rulelist 2>/dev/null; }; echo ''; "
             "echo '===CPU_TEMP==='; (cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /proc/dmu/temperature 2>/dev/null) | head -n 1 || true; "
             "echo '===KERNEL==='; "
             "cat /proc/loadavg 2>/dev/null; "
@@ -1905,11 +1905,12 @@ class SshService:
                 user = parts[6].strip()
                 rgw = rgw_map.get(parts[7].strip(), "vpndirector")
                 has_ca = parts[9].strip() == "1"
-                configured = bool(addr or desc or has_ca)
+                is_default_desc = desc.lower() in {"", f"client {u}", f"openvpn client {u}"}
+                configured = bool(addr or has_ca or not is_default_desc)
                 meta[f"ovpnc_{u}"] = {
                     "configured": configured,
                     "supported": True,
-                    "description": desc or None,
+                    "description": None if is_default_desc else desc,
                     "remote": f"{addr}:{port}" if addr and port else (addr or None),
                     "protocol": proto if configured else None,
                     "port": port,
@@ -1923,11 +1924,12 @@ class SshService:
                 ep_port = _to_int(parts[5])
                 wg_ip = parts[6].strip()
                 has_key = parts[7].strip() == "1"
-                configured = bool(ep_addr or has_key or desc)
+                is_default_desc = desc.lower() in {"", f"client {u}", f"wireguard client {u}"}
+                configured = bool(ep_addr or has_key or not is_default_desc)
                 meta[f"wgc_{u}"] = {
                     "configured": configured,
                     "supported": True,
-                    "description": desc or None,
+                    "description": None if is_default_desc else desc,
                     "remote": f"{ep_addr}:{ep_port}" if ep_addr and ep_port else (ep_addr or None),
                     "protocol": "wireguard" if configured else None,
                     "port": ep_port,
@@ -1947,7 +1949,7 @@ class SshService:
                     for item in parts[10].split("<")
                     if ">" in item and item.split(">")[0].strip()
                 ]
-                configured = bool(en or has_ca or users)
+                configured = bool(en or (u == 1 and has_ca) or users)
                 meta[f"ovpns_{u}"] = {
                     "configured": configured,
                     "supported": True,
@@ -1963,7 +1965,7 @@ class SshService:
                 port = _to_int(parts[3]) or 51820
                 addr = parts[4].strip() or "10.6.0.1/32"
                 has_pub = parts[5].strip() == "1"
-                configured = bool(en or has_pub)
+                configured = bool(en)
                 meta["wgs_1"] = {
                     "configured": configured,
                     "supported": True,
