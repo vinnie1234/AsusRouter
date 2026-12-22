@@ -2160,6 +2160,7 @@ class SshService:
                 entries.append(f"{clean_u}>{clean_p}")
                 userlist = "<" + "<".join(entries)
                 cmds.append(f"nvram set vpn_server{u}_userlist={shlex.quote(userlist)}")
+                cmds.append(f"nvram set vpn_server{u}_userpass_auth=1")
             cmds.append("nvram commit")
             cmds.append(f"service {'restart' if req.enabled else 'stop'}_vpnserver{u}")
             await self._run_command(" && ".join(cmds), timeout=20)
@@ -2178,6 +2179,50 @@ class SshService:
             return "wgs_1"
 
         raise ValueError(f"Onbekend VPN-type: {req.kind}")
+
+    async def add_vpn_server_user(self, vpn_id: str, username: str, password: str) -> list[str]:
+        prefix, _, unit_str = vpn_id.partition("_")
+        u = _to_int(unit_str, 1) or 1
+        if prefix != "ovpns" or u not in (1, 2):
+            raise ValueError("Gebruikersbeheer geldt voor OpenVPN Server 1 of 2.")
+        clean_u = _clean_nvram_text(username, 32)
+        clean_p = _clean_nvram_text(password, 48)
+        if not clean_u or not clean_p:
+            raise ValueError("Gebruikersnaam en wachtwoord zijn verplicht.")
+
+        cur_raw = await self._run_command(f"nvram get vpn_server{u}_userlist 2>/dev/null || true")
+        entries = [e for e in cur_raw.split("<") if ">" in e and not e.startswith(f"{clean_u}>")]
+        entries.append(f"{clean_u}>{clean_p}")
+        userlist = "<" + "<".join(entries)
+        en = (await self._run_command(f"nvram get vpn_server{u}_enable 2>/dev/null || true")).strip() == "1"
+        cmds = [
+            f"nvram set vpn_server{u}_userlist={shlex.quote(userlist)}",
+            f"nvram set vpn_server{u}_userpass_auth=1",
+            "nvram commit",
+        ]
+        if en:
+            cmds.append(f"service restart_vpnserver{u}")
+        await self._run_command(" && ".join(cmds), timeout=20)
+        return [e.split(">")[0].strip() for e in entries if e.split(">")[0].strip()]
+
+    async def remove_vpn_server_user(self, vpn_id: str, username: str) -> list[str]:
+        prefix, _, unit_str = vpn_id.partition("_")
+        u = _to_int(unit_str, 1) or 1
+        if prefix != "ovpns" or u not in (1, 2):
+            raise ValueError("Gebruikersbeheer geldt voor OpenVPN Server 1 of 2.")
+        clean_u = _clean_nvram_text(username, 32)
+        cur_raw = await self._run_command(f"nvram get vpn_server{u}_userlist 2>/dev/null || true")
+        entries = [e for e in cur_raw.split("<") if ">" in e and e.split(">")[0].strip() != clean_u]
+        userlist = ("<" + "<".join(entries)) if entries else ""
+        en = (await self._run_command(f"nvram get vpn_server{u}_enable 2>/dev/null || true")).strip() == "1"
+        cmds = [
+            f"nvram set vpn_server{u}_userlist={shlex.quote(userlist)}",
+            "nvram commit",
+        ]
+        if en:
+            cmds.append(f"service restart_vpnserver{u}")
+        await self._run_command(" && ".join(cmds), timeout=20)
+        return [e.split(">")[0].strip() for e in entries if e.split(">")[0].strip()]
 
     async def delete_vpn_config(self, vpn_id: str) -> None:
         prefix, _, unit_str = vpn_id.partition("_")
@@ -2235,6 +2280,7 @@ class SshService:
                 f"echo \"digest=$(nvram get vpn_server{u}_digest 2>/dev/null)\"; "
                 f"echo \"hmac=$(nvram get vpn_server{u}_hmac 2>/dev/null)\"; "
                 f"echo \"userpass=$(nvram get vpn_server{u}_userpass_auth 2>/dev/null)\"; "
+                f"echo \"userlist=$(nvram get vpn_server{u}_userlist 2>/dev/null)\"; "
                 "echo \"ddns_en=$(nvram get ddns_enable_x 2>/dev/null)\"; "
                 "echo \"ddns_host=$(nvram get ddns_hostname_x 2>/dev/null)\"; "
                 "echo \"wan_ip=$(nvram get wan0_ipaddr 2>/dev/null)\"; "
@@ -2255,6 +2301,12 @@ class SshService:
 
             prebuilt = "\n".join(secs.get("PREBUILT", [])).strip()
             if prebuilt and "<ca>" in prebuilt.lower():
+                has_users = any(
+                    l.startswith("userpass=1") or (l.startswith("userlist=") and ">" in l)
+                    for l in secs.get("META", [])
+                )
+                if has_users and "auth-user-pass" not in prebuilt.lower():
+                    prebuilt = prebuilt.replace("<ca>", "auth-user-pass\n<ca>", 1)
                 return f"asus_openvpn_server{u}.ovpn", prebuilt + "\n", "ovpn"
 
             meta_nv: dict[str, str] = {}

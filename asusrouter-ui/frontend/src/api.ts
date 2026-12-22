@@ -310,6 +310,18 @@ export const api = {
   exportVpn: (id: string) =>
     request<VpnExportResponse>(`vpn/${encodeURIComponent(id)}/export`),
 
+  addVpnUser: (id: string, username: string, password: string) =>
+    request<ActionResponse>(`vpn/${encodeURIComponent(id)}/users`, {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  deleteVpnUser: (id: string, username: string) =>
+    request<ActionResponse>(
+      `vpn/${encodeURIComponent(id)}/users/${encodeURIComponent(username)}`,
+      { method: 'DELETE' }
+    ),
+
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(
       enabled === undefined ? 'demo/toggle' : `demo/toggle?enabled=${enabled}`,

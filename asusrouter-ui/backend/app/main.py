@@ -34,6 +34,7 @@ from .models import (
     VpnActionRequest,
     VpnConfigUpsertRequest,
     VpnExportResponse,
+    VpnServerUserRequest,
     WifiScanResponse,
     WlanActionRequest,
     WlanEditRequest,
@@ -247,6 +248,22 @@ async def delete_vpn(vpn_id: str) -> ActionResponse:
 async def export_vpn(vpn_id: str) -> VpnExportResponse:
     try:
         return await router_service.export_vpn(vpn_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/vpn/{vpn_id}/users", response_model=ActionResponse)
+async def add_vpn_user(vpn_id: str, payload: VpnServerUserRequest) -> ActionResponse:
+    try:
+        return await router_service.add_vpn_server_user(vpn_id, payload.username, payload.password)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/vpn/{vpn_id}/users/{username}", response_model=ActionResponse)
+async def delete_vpn_user(vpn_id: str, username: str) -> ActionResponse:
+    try:
+        return await router_service.remove_vpn_server_user(vpn_id, username)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

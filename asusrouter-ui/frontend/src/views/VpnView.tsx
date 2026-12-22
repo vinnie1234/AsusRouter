@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Trash2,
   UploadCloud,
+  Users,
   X,
 } from 'lucide-react';
 import { Badge, Card, ToggleSwitch } from '../components/UiPrimitives';
@@ -34,6 +35,8 @@ interface VpnViewProps {
   onSaveVpn: (payload: VpnConfigUpsertPayload) => Promise<void> | void;
   onDeleteVpn: (id: string) => Promise<void> | void;
   onExportVpn: (id: string) => Promise<VpnExportResponse>;
+  onAddVpnUser: (id: string, username: string, password: string) => Promise<void> | void;
+  onDeleteVpnUser: (id: string, username: string) => Promise<void> | void;
 }
 
 const DEFAULT_FORM: VpnConfigUpsertPayload = {
@@ -63,6 +66,8 @@ export function VpnView({
   onSaveVpn,
   onDeleteVpn,
   onExportVpn,
+  onAddVpnUser,
+  onDeleteVpnUser,
 }: VpnViewProps) {
   const { vpns, ssh, connection } = snapshot;
   const sshReady = snapshot.settings.loaded_via_ssh || connection.mode === 'demo';
@@ -75,6 +80,10 @@ export function VpnView({
   const [exportBusyId, setExportBusyId] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [usersModalVpnId, setUsersModalVpnId] = useState<string | null>(null);
+  const [newVpnUser, setNewVpnUser] = useState('');
+  const [newVpnPass, setNewVpnPass] = useState('');
+  const usersModalVpn = usersModalVpnId ? vpns.find((v) => v.id === usersModalVpnId) ?? null : null;
 
   const isServer = (kind: VpnItem['kind']) =>
     kind === 'openvpn_server' || kind === 'wireguard_server';
@@ -385,6 +394,21 @@ export function VpnView({
                         ? 'Download .conf'
                         : 'Download .ovpn'}
                   </button>
+                  {vpn.kind === 'openvpn_server' && (
+                    <button
+                      type="button"
+                      disabled={!sshReady}
+                      onClick={() => {
+                        setNewVpnUser('');
+                        setNewVpnPass('');
+                        setUsersModalVpnId(vpn.id);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-40"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      Gebruikers ({vpn.server_users.length})
+                    </button>
+                  )}
                   {vpn.kind === 'wireguard_server' && (
                     <button
                       type="button"
@@ -784,6 +808,7 @@ export function VpnView({
                           <label className="mb-1 block text-slate-400">Gebruikersnaam</label>
                           <input
                             type="text"
+                            autoComplete="off"
                             value={form.username}
                             onChange={(e) =>
                               setForm((prev) => ({ ...prev, username: e.target.value }))
@@ -797,6 +822,7 @@ export function VpnView({
                           </label>
                           <input
                             type="password"
+                            autoComplete="new-password"
                             value={form.password}
                             onChange={(e) =>
                               setForm((prev) => ({ ...prev, password: e.target.value }))
@@ -851,28 +877,22 @@ export function VpnView({
                       </div>
                       <div>
                         <label className="mb-1 block text-slate-400">
-                          Extra client gebruiker (optioneel)
+                          VPN-gebruikers
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <input
-                            type="text"
-                            placeholder="Gebruiker"
-                            value={form.username}
-                            onChange={(e) =>
-                              setForm((prev) => ({ ...prev, username: e.target.value }))
-                            }
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                          />
-                          <input
-                            type="password"
-                            placeholder="Wachtwoord"
-                            value={form.password}
-                            onChange={(e) =>
-                              setForm((prev) => ({ ...prev, password: e.target.value }))
-                            }
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                          />
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = form.id || `ovpns_${form.unit || 1}`;
+                            setModalOpen(false);
+                            setNewVpnUser('');
+                            setNewVpnPass('');
+                            setUsersModalVpnId(targetId);
+                          }}
+                          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          Meerdere gebruikers beheren
+                        </button>
                       </div>
                     </>
                   )}
@@ -979,6 +999,140 @@ export function VpnView({
                 <ArrowDownToLine className="h-3.5 w-3.5" />
                 Opnieuw downloaden
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: OPENVPN SERVER USERS MANAGER */}
+      {usersModalVpn && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => setUsersModalVpnId(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-[#0C1018] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                  <Users className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Gebruikers · {usersModalVpn.name}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Voeg 1 of meerdere VPN-accounts toe of verwijder ze
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUsersModalVpnId(null)}
+                className="cursor-pointer rounded-xl border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 p-3 text-[11px] text-slate-300">
+                Elke gebruiker gebruikt hetzelfde <strong className="text-white">.ovpn</strong>-bestand
+                (via <em>Download .ovpn</em>) en logt bij het verbinden in met zijn of haar eigen
+                gebruikersnaam &amp; wachtwoord.
+              </div>
+
+              {/* Existing users */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Huidige gebruikers ({usersModalVpn.server_users.length})
+                </div>
+                {usersModalVpn.server_users.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {usersModalVpn.server_users.map((uname) => (
+                      <div
+                        key={uname}
+                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                          <span className="font-medium text-white">{uname}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyKey === `vpn-user-del-${uname}`}
+                          onClick={() => onDeleteVpnUser(usersModalVpn.id, uname)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Verwijder
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3 text-slate-400">
+                    Nog geen extra gebruikers ingesteld (standaard alleen certificaat of router-admin).
+                  </div>
+                )}
+              </div>
+
+              {/* Add user form */}
+              <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Gebruiker toevoegen
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    name="vpn_new_username"
+                    autoComplete="off"
+                    value={newVpnUser}
+                    onChange={(e) => setNewVpnUser(e.target.value)}
+                    placeholder="Gebruikersnaam (bijv. telefoon)"
+                    className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-white placeholder:text-slate-500"
+                  />
+                  <input
+                    type="password"
+                    name="vpn_new_password"
+                    autoComplete="new-password"
+                    value={newVpnPass}
+                    onChange={(e) => setNewVpnPass(e.target.value)}
+                    placeholder="Wachtwoord"
+                    className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-white placeholder:text-slate-500"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUsersModalVpnId(null)}
+                    className="cursor-pointer rounded-xl border border-slate-700 px-3 py-2 text-slate-300 hover:text-white"
+                  >
+                    Sluiten
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !newVpnUser.trim() ||
+                      !newVpnPass.trim() ||
+                      busyKey === 'vpn-user-add'
+                    }
+                    onClick={async () => {
+                      const u = newVpnUser.trim();
+                      const p = newVpnPass;
+                      await onAddVpnUser(usersModalVpn.id, u, p);
+                      setNewVpnUser('');
+                      setNewVpnPass('');
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-semibold text-white hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {busyKey === 'vpn-user-add' ? 'Toevoegen...' : 'Toevoegen'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

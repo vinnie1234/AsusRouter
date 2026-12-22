@@ -325,6 +325,11 @@ class VpnConfigUpsertRequest(BaseModel):
     raw_config: str = ""
 
 
+class VpnServerUserRequest(BaseModel):
+    username: str
+    password: str
+
+
 class VpnExportResponse(BaseModel):
     id: str
     filename: str

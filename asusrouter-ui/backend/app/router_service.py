@@ -1869,6 +1869,34 @@ class RouterService:
         filename, content, fmt = await self.ssh.export_vpn_config(vpn_id, fallback_wan_ip=wan_ip)
         return VpnExportResponse(id=vpn_id, filename=filename, content=content, format=fmt)  # type: ignore[arg-type]
 
+    async def add_vpn_server_user(self, vpn_id: str, username: str, password: str) -> ActionResponse:
+        clean_u = username.strip()
+        if not clean_u or not password.strip():
+            raise ValueError("Gebruikersnaam en wachtwoord zijn verplicht.")
+        if self.is_demo_mode:
+            for item in self.demo.vpns:
+                if item.id == vpn_id and clean_u not in item.server_users:
+                    item.server_users.append(clean_u)
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"VPN-gebruiker '{clean_u}' toegevoegd (demo)")
+
+        await self.ssh.add_vpn_server_user(vpn_id, clean_u, password)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message=f"VPN-gebruiker '{clean_u}' toegevoegd en opgeslagen")
+
+    async def remove_vpn_server_user(self, vpn_id: str, username: str) -> ActionResponse:
+        clean_u = username.strip()
+        if self.is_demo_mode:
+            for item in self.demo.vpns:
+                if item.id == vpn_id:
+                    item.server_users = [u for u in item.server_users if u != clean_u]
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"VPN-gebruiker '{clean_u}' verwijderd (demo)")
+
+        await self.ssh.remove_vpn_server_user(vpn_id, clean_u)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message=f"VPN-gebruiker '{clean_u}' verwijderd")
+
     async def set_client_block(self, mac: str, blocked: bool) -> ActionResponse:
         if not MAC_REGEX.match(mac):
             raise ValueError("Ongeldig MAC-adres")

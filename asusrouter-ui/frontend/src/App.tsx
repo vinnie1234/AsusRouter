@@ -560,6 +560,12 @@ export default function App() {
                   runAction(`vpn-del-${id}`, () => api.deleteVpn(id))
                 }
                 onExportVpn={(id) => api.exportVpn(id)}
+                onAddVpnUser={(id, username, password) =>
+                  runAction('vpn-user-add', () => api.addVpnUser(id, username, password))
+                }
+                onDeleteVpnUser={(id, username) =>
+                  runAction(`vpn-user-del-${username}`, () => api.deleteVpnUser(id, username))
+                }
               />
             )}
             {tab === 'system' && (
