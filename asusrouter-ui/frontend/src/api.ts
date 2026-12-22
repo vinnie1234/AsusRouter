@@ -6,6 +6,8 @@ import type {
   RouterSnapshot,
   SpeedTestResult,
   TimeRangeKey,
+  VpnConfigUpsertPayload,
+  VpnExportResponse,
   WifiScanResponse,
 } from './types';
 
@@ -293,6 +295,20 @@ export const api = {
     request<ActionResponse>('actions/ssh-reset-host-key', {
       method: 'POST',
     }),
+
+  saveVpn: (payload: VpnConfigUpsertPayload) =>
+    request<ActionResponse>('vpn/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVpn: (id: string) =>
+    request<ActionResponse>(`vpn/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  exportVpn: (id: string) =>
+    request<VpnExportResponse>(`vpn/${encodeURIComponent(id)}/export`),
 
   toggleDemo: (enabled?: boolean) =>
     request<RouterSnapshot>(

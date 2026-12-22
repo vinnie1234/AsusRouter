@@ -151,9 +151,12 @@ export function DashboardView({
 
   const labels = telemetry.map((t) => t.timestamp);
   const guestWlan = wlans.find((w) => w.is_guest);
-  const primaryVpn = vpns.find(
-    (v) => v.kind === 'wireguard_client' || v.kind === 'openvpn_client'
-  );
+  const primaryVpn =
+    vpns.find(
+      (v) =>
+        v.configured &&
+        (v.kind === 'wireguard_client' || v.kind === 'openvpn_client')
+    ) ?? vpns.find((v) => v.configured);
 
   // Traffic Identification Donut
   const totalIdentifiedBytes = traffic.total_down_bytes + traffic.total_up_bytes;

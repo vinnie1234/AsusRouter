@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import ipaddress
@@ -56,6 +57,7 @@ from .models import (
     VlanInterfaceInfo,
     VlanIptvSettings,
     VlanIptvUpdateRequest,
+    VpnConfigUpsertRequest,
     VpnDirectorRule,
     WifiNeighborNetwork,
     WifiScanResponse,
@@ -318,6 +320,19 @@ class SshService:
             "mr_enable_x emf_enable; do "
             "echo \"$k=$(nvram get $k 2>/dev/null)\"; done; "
             "echo '===VLAN_NVRAM==='; nvram show 2>/dev/null | grep -E '^(vlan_rl|sdn_rl|subnet_rl)=' | head -n 10 || true; "
+            "echo '===VPN_META==='; "
+            "for u in 1 2 3 4 5; do "
+            "ca_c=0; [ -s /jffs/openvpn/vpn_crt_client${u}_ca ] && ca_c=1; "
+            "echo \"OVPNC|$u|$(nvram get vpn_client${u}_addr 2>/dev/null)|$(nvram get vpn_client${u}_port 2>/dev/null)|$(nvram get vpn_client${u}_proto 2>/dev/null)|$(nvram get vpn_client${u}_desc 2>/dev/null)|$(nvram get vpn_client${u}_username 2>/dev/null)|$(nvram get vpn_client${u}_rgw 2>/dev/null)|$(nvram get vpn_client${u}_state 2>/dev/null)|$ca_c\"; "
+            "wgc_p=0; [ -n \"$(nvram get wgc${u}_ppub 2>/dev/null)\" ] && wgc_p=1; "
+            "echo \"WGC|$u|$(nvram get wgc${u}_enable 2>/dev/null)|$(nvram get wgc${u}_desc 2>/dev/null)|$(nvram get wgc${u}_ep_addr 2>/dev/null)|$(nvram get wgc${u}_ep_port 2>/dev/null)|$(nvram get wgc${u}_addr 2>/dev/null)|$wgc_p\"; "
+            "done; "
+            "for u in 1 2; do "
+            "ca_s=0; { [ -s /jffs/openvpn/vpn_crt_server${u}_ca ] || [ -s /tmp/etc/openvpn/server${u}/ca.crt ]; } && ca_s=1; "
+            "echo \"OVPNS|$u|$(nvram get vpn_server${u}_enable 2>/dev/null)|$(nvram get vpn_server${u}_port 2>/dev/null)|$(nvram get vpn_server${u}_proto 2>/dev/null)|$(nvram get vpn_server${u}_sn 2>/dev/null)|$(nvram get vpn_server${u}_nm 2>/dev/null)|$(nvram get vpn_server${u}_c2c 2>/dev/null)|$(nvram get vpn_server${u}_plan 2>/dev/null)|$(nvram get vpn_server${u}_pdns 2>/dev/null)|$(nvram get vpn_server${u}_userlist 2>/dev/null)|$ca_s\"; "
+            "done; "
+            "wgs_p=0; [ -n \"$(nvram get wgs_pub 2>/dev/null)\" ] && wgs_p=1; "
+            "echo \"WGS|1|$(nvram get wgs_enable 2>/dev/null)|$(nvram get wgs_port 2>/dev/null)|$(nvram get wgs_addr 2>/dev/null)|$wgs_p\"; "
             "echo '===ADDR4==='; ip -4 -o addr show 2>/dev/null || true; "
             "echo '===VLAN_IF==='; ip -d link show type vlan 2>/dev/null || true; "
             "echo '===BRCTL==='; brctl show 2>/dev/null || true; "
@@ -478,12 +493,14 @@ class SshService:
             sections.get("SECURITY_STATS", []),
             fw_log_drops=(nvram.get("fw_log_x") in {"drop", "both"}),
         )
+        vpn_meta = self._parse_vpn_meta(sections.get("VPN_META", []))
 
         return {
             "entware": entware,
             "extendno": extendno,
             "productid": productid,
             "vpn_director_rules": rules,
+            "vpn_meta": vpn_meta,
             "settings": settings,
             "port_forwards": port_forwards,
             "mac_names": mac_names,
@@ -1857,3 +1874,462 @@ class SshService:
         if service not in ALLOWED_SERVICES:
             raise ValueError(f"Service not allowed: {service}")
         await self._run_command(f"service restart_{service}")
+
+    @staticmethod
+    def _parse_vpn_meta(lines: list[str]) -> dict[str, dict]:
+        meta: dict[str, dict] = {}
+        rgw_map = {"0": "none", "1": "all", "2": "vpndirector"}
+        for line in lines:
+            parts = line.split("|")
+            if not parts:
+                continue
+            tag = parts[0]
+            if tag == "OVPNC" and len(parts) >= 10:
+                u = _to_int(parts[1], 1) or 1
+                addr = parts[2].strip()
+                port = _to_int(parts[3])
+                proto = parts[4].strip() or "udp"
+                desc = parts[5].strip()
+                user = parts[6].strip()
+                rgw = rgw_map.get(parts[7].strip(), "vpndirector")
+                has_ca = parts[9].strip() == "1"
+                configured = bool(addr or desc or has_ca)
+                meta[f"ovpnc_{u}"] = {
+                    "configured": configured,
+                    "supported": True,
+                    "description": desc or None,
+                    "remote": f"{addr}:{port}" if addr and port else (addr or None),
+                    "protocol": proto if configured else None,
+                    "port": port,
+                    "username": user or None,
+                    "routing_mode": rgw,
+                }
+            elif tag == "WGC" and len(parts) >= 8:
+                u = _to_int(parts[1], 1) or 1
+                desc = parts[3].strip()
+                ep_addr = parts[4].strip()
+                ep_port = _to_int(parts[5])
+                wg_ip = parts[6].strip()
+                has_key = parts[7].strip() == "1"
+                configured = bool(ep_addr or has_key or desc)
+                meta[f"wgc_{u}"] = {
+                    "configured": configured,
+                    "supported": True,
+                    "description": desc or None,
+                    "remote": f"{ep_addr}:{ep_port}" if ep_addr and ep_port else (ep_addr or None),
+                    "protocol": "wireguard" if configured else None,
+                    "port": ep_port,
+                    "ip": wg_ip or None,
+                    "routing_mode": "vpndirector",
+                }
+            elif tag == "OVPNS" and len(parts) >= 12:
+                u = _to_int(parts[1], 1) or 1
+                en = parts[2].strip() == "1"
+                port = _to_int(parts[3]) or 1194
+                proto = parts[4].strip() or "udp"
+                sn = parts[5].strip() or "10.8.0.0"
+                nm = parts[6].strip() or "255.255.255.0"
+                has_ca = parts[11].strip() == "1"
+                users = [
+                    item.split(">")[0].strip()
+                    for item in parts[10].split("<")
+                    if ">" in item and item.split(">")[0].strip()
+                ]
+                configured = bool(en or has_ca or users)
+                meta[f"ovpns_{u}"] = {
+                    "configured": configured,
+                    "supported": True,
+                    "protocol": proto.replace("-server", ""),
+                    "port": port,
+                    "subnet": f"{sn} ({nm})" if sn else None,
+                    "remote": f"{proto.replace('-server', '').upper()} :{port}",
+                    "can_export_config": bool(has_ca or en),
+                    "server_users": users,
+                }
+            elif tag == "WGS" and len(parts) >= 6:
+                en = parts[2].strip() == "1"
+                port = _to_int(parts[3]) or 51820
+                addr = parts[4].strip() or "10.6.0.1/32"
+                has_pub = parts[5].strip() == "1"
+                configured = bool(en or has_pub)
+                meta["wgs_1"] = {
+                    "configured": configured,
+                    "supported": True,
+                    "protocol": "wireguard",
+                    "port": port,
+                    "ip": addr,
+                    "remote": f"UDP :{port}",
+                    "can_export_config": bool(has_pub or en),
+                }
+        return meta
+
+    @staticmethod
+    def _extract_ovpn_block(raw: str, tag: str) -> str:
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", raw, re.DOTALL | re.IGNORECASE)
+        return m.group(1).strip() if m else ""
+
+    @staticmethod
+    def _parse_ovpn_text(raw: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for line in raw.splitlines():
+            clean = line.strip()
+            if not clean or clean.startswith("#") or clean.startswith(";"):
+                continue
+            low = clean.lower()
+            if low.startswith("remote "):
+                parts = clean.split()
+                if len(parts) >= 2:
+                    out["remote"] = parts[1]
+                if len(parts) >= 3 and parts[2].isdigit():
+                    out["port"] = parts[2]
+            elif low.startswith("proto "):
+                p = clean.split()[1].lower()
+                out["proto"] = "tcp-client" if "tcp" in p else "udp"
+            elif low.startswith("cipher ") or low.startswith("data-ciphers "):
+                out["cipher"] = clean.split()[1]
+        for tag in ("ca", "cert", "key", "tls-auth", "tls-crypt"):
+            blk = SshService._extract_ovpn_block(raw, tag)
+            if blk:
+                out[tag] = blk
+        return out
+
+    @staticmethod
+    def _parse_wg_conf(raw: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for line in raw.splitlines():
+            clean = line.strip()
+            if not clean or clean.startswith("#") or clean.startswith("["):
+                continue
+            if "=" not in clean:
+                continue
+            k, _, v = clean.partition("=")
+            kl = k.strip().lower()
+            val = v.strip()
+            if kl == "privatekey":
+                out["priv"] = val
+            elif kl == "address":
+                out["addr"] = val.split(",")[0].strip()
+            elif kl == "dns":
+                out["dns"] = val.split(",")[0].strip()
+            elif kl == "publickey":
+                out["ppub"] = val
+            elif kl == "presharedkey":
+                out["psk"] = val
+            elif kl == "allowedips":
+                out["aips"] = val
+            elif kl == "endpoint":
+                if ":" in val:
+                    host, _, port = val.rpartition(":")
+                    out["ep_addr"] = host.strip("[] ")
+                    out["ep_port"] = port.strip()
+                else:
+                    out["ep_addr"] = val
+        return out
+
+    async def upsert_vpn_config(self, req: VpnConfigUpsertRequest) -> str:
+        unit = req.unit
+        if unit is None and req.id and "_" in req.id:
+            unit = _to_int(req.id.partition("_")[2])
+
+        if req.kind == "openvpn_client":
+            u = unit or 1
+            if not 1 <= u <= 5:
+                raise ValueError("OpenVPN Client slot moet 1 t/m 5 zijn.")
+            parsed = self._parse_ovpn_text(req.raw_config) if req.raw_config.strip() else {}
+            addr = _clean_nvram_text(req.remote.strip() or parsed.get("remote", ""), 128)
+            if not addr:
+                raise ValueError("Serveradres (of geldig .ovpn bestand) is verplicht.")
+            port = req.port or _to_int(parsed.get("port")) or 1194
+            proto_raw = (req.protocol or parsed.get("proto") or "udp").lower()
+            proto = "tcp-client" if "tcp" in proto_raw else "udp"
+            desc = _clean_nvram_text(req.description or addr, 48)
+            rgw = {"none": "0", "all": "1", "vpndirector": "2"}.get(req.routing_mode, "2")
+
+            cmds = [
+                f"nvram set vpn_client{u}_desc={shlex.quote(desc)}",
+                f"nvram set vpn_client{u}_addr={shlex.quote(addr)}",
+                f"nvram set vpn_client{u}_port={port}",
+                f"nvram set vpn_client{u}_proto={shlex.quote(proto)}",
+                f"nvram set vpn_client{u}_rgw={rgw}",
+                "mkdir -p /jffs/openvpn",
+            ]
+            if req.username.strip():
+                cmds.append(f"nvram set vpn_client{u}_username={shlex.quote(_clean_nvram_text(req.username, 64))}")
+                cmds.append(f"nvram set vpn_client{u}_userauth=1")
+            if req.password.strip():
+                cmds.append(f"nvram set vpn_client{u}_password={shlex.quote(_clean_nvram_text(req.password, 64))}")
+            if parsed.get("cipher"):
+                cmds.append(f"nvram set vpn_client{u}_cipher={shlex.quote(_clean_nvram_text(parsed['cipher'], 32))}")
+
+            cert_map = {
+                "ca": f"/jffs/openvpn/vpn_crt_client{u}_ca",
+                "cert": f"/jffs/openvpn/vpn_crt_client{u}_crt",
+                "key": f"/jffs/openvpn/vpn_crt_client{u}_key",
+                "tls-auth": f"/jffs/openvpn/vpn_crt_client{u}_static",
+                "tls-crypt": f"/jffs/openvpn/vpn_crt_client{u}_static",
+            }
+            for tag, path in cert_map.items():
+                if parsed.get(tag):
+                    b64 = base64.b64encode((parsed[tag] + "\n").encode("utf-8")).decode("ascii")
+                    cmds.append(f"printf '%s' {shlex.quote(b64)} | base64 -d > {path}")
+            if parsed.get("tls-crypt"):
+                cmds.append(f"nvram set vpn_client{u}_hmac=3")
+            elif parsed.get("tls-auth"):
+                cmds.append(f"nvram set vpn_client{u}_hmac=1")
+
+            cmds.append("nvram commit")
+            cmds.append(f"service {'restart' if req.enabled else 'stop'}_vpnclient{u}")
+            await self._run_command(" && ".join(cmds), timeout=20)
+            return f"ovpnc_{u}"
+
+        if req.kind == "wireguard_client":
+            u = unit or 1
+            if not 1 <= u <= 5:
+                raise ValueError("WireGuard Client slot moet 1 t/m 5 zijn.")
+            parsed = self._parse_wg_conf(req.raw_config) if req.raw_config.strip() else {}
+            ep_addr = _clean_nvram_text(req.remote.strip() or parsed.get("ep_addr", ""), 128)
+            if not ep_addr:
+                raise ValueError("Endpoint adres (of geldig .conf bestand) is verplicht.")
+            ep_port = req.port or _to_int(parsed.get("ep_port")) or 51820
+            desc = _clean_nvram_text(req.description or ep_addr, 48)
+
+            cmds = [
+                f"nvram set wgc{u}_desc={shlex.quote(desc)}",
+                f"nvram set wgc{u}_ep_addr={shlex.quote(ep_addr)}",
+                f"nvram set wgc{u}_ep_port={ep_port}",
+                f"nvram set wgc{u}_enable={'1' if req.enabled else '0'}",
+                f"nvram set wgc{u}_nat=1",
+            ]
+            if parsed.get("addr"):
+                cmds.append(f"nvram set wgc{u}_addr={shlex.quote(parsed['addr'])}")
+            if parsed.get("priv"):
+                cmds.append(f"nvram set wgc{u}_priv={shlex.quote(parsed['priv'])}")
+            if parsed.get("ppub"):
+                cmds.append(f"nvram set wgc{u}_ppub={shlex.quote(parsed['ppub'])}")
+            if parsed.get("psk"):
+                cmds.append(f"nvram set wgc{u}_psk={shlex.quote(parsed['psk'])}")
+            if parsed.get("dns"):
+                cmds.append(f"nvram set wgc{u}_dns={shlex.quote(parsed['dns'])}")
+            if parsed.get("aips"):
+                cmds.append(f"nvram set wgc{u}_aips={shlex.quote(parsed['aips'])}")
+            cmds.append("nvram commit")
+            cmds.append(f"service {'restart' if req.enabled else 'stop'}_wgc")
+            await self._run_command(" && ".join(cmds), timeout=20)
+            return f"wgc_{u}"
+
+        if req.kind == "openvpn_server":
+            u = unit or 1
+            if not 1 <= u <= 2:
+                raise ValueError("OpenVPN Server slot moet 1 of 2 zijn.")
+            port = req.port or 1194
+            if not 1 <= port <= 65535:
+                raise ValueError("Ongeldige poort (1-65535).")
+            proto = "tcp-server" if "tcp" in req.protocol.lower() else "udp"
+            sn = _validate_ip(req.subnet or "10.8.0.0")
+            nm = _validate_ip(req.netmask or "255.255.255.0")
+
+            cmds = [
+                f"nvram set vpn_server{u}_port={port}",
+                f"nvram set vpn_server{u}_proto={shlex.quote(proto)}",
+                f"nvram set vpn_server{u}_sn={shlex.quote(sn)}",
+                f"nvram set vpn_server{u}_nm={shlex.quote(nm)}",
+                f"nvram set vpn_server{u}_c2c={'1' if req.client_to_client else '0'}",
+                f"nvram set vpn_server{u}_plan={'1' if req.push_lan else '0'}",
+                f"nvram set vpn_server{u}_pdns={'1' if req.push_dns else '0'}",
+                f"nvram set vpn_server{u}_enable={'1' if req.enabled else '0'}",
+            ]
+            if req.username.strip() and req.password.strip():
+                clean_u = _clean_nvram_text(req.username, 32)
+                clean_p = _clean_nvram_text(req.password, 48)
+                cur_raw = await self._run_command(f"nvram get vpn_server{u}_userlist 2>/dev/null || true")
+                entries = [e for e in cur_raw.split("<") if ">" in e and not e.startswith(f"{clean_u}>")]
+                entries.append(f"{clean_u}>{clean_p}")
+                userlist = "<" + "<".join(entries)
+                cmds.append(f"nvram set vpn_server{u}_userlist={shlex.quote(userlist)}")
+            cmds.append("nvram commit")
+            cmds.append(f"service {'restart' if req.enabled else 'stop'}_vpnserver{u}")
+            await self._run_command(" && ".join(cmds), timeout=20)
+            return f"ovpns_{u}"
+
+        if req.kind == "wireguard_server":
+            port = req.port or 51820
+            cmds = [
+                f"nvram set wgs_port={port}",
+                f"nvram set wgs_lanaccess={'1' if req.push_lan else '0'}",
+                f"nvram set wgs_enable={'1' if req.enabled else '0'}",
+                "nvram commit",
+                f"service {'restart' if req.enabled else 'stop'}_wgs",
+            ]
+            await self._run_command(" && ".join(cmds), timeout=20)
+            return "wgs_1"
+
+        raise ValueError(f"Onbekend VPN-type: {req.kind}")
+
+    async def delete_vpn_config(self, vpn_id: str) -> None:
+        prefix, _, unit_str = vpn_id.partition("_")
+        u = _to_int(unit_str, 1) or 1
+        if prefix == "ovpnc" and 1 <= u <= 5:
+            cmds = [
+                f"service stop_vpnclient{u}",
+                f"nvram set vpn_client{u}_addr=''",
+                f"nvram set vpn_client{u}_desc=''",
+                f"nvram set vpn_client{u}_username=''",
+                f"nvram set vpn_client{u}_password=''",
+                f"nvram set vpn_client{u}_state=0",
+                f"rm -f /jffs/openvpn/vpn_crt_client{u}_*",
+                "nvram commit",
+            ]
+        elif prefix == "wgc" and 1 <= u <= 5:
+            cmds = [
+                f"nvram set wgc{u}_enable=0",
+                f"nvram set wgc{u}_desc=''",
+                f"nvram set wgc{u}_ep_addr=''",
+                f"nvram set wgc{u}_ep_port=''",
+                f"nvram set wgc{u}_priv=''",
+                f"nvram set wgc{u}_ppub=''",
+                "nvram commit",
+                "service restart_wgc",
+            ]
+        elif prefix == "ovpns" and 1 <= u <= 2:
+            cmds = [
+                f"service stop_vpnserver{u}",
+                f"nvram set vpn_server{u}_enable=0",
+                "nvram commit",
+            ]
+        elif prefix == "wgs":
+            cmds = [
+                "service stop_wgs",
+                "nvram set wgs_enable=0",
+                "nvram commit",
+            ]
+        else:
+            raise ValueError(f"Onbekend VPN-slot: {vpn_id}")
+        await self._run_command(" ; ".join(cmds), timeout=15)
+
+    async def export_vpn_config(self, vpn_id: str, fallback_wan_ip: str | None = None) -> tuple[str, str, str]:
+        prefix, _, unit_str = vpn_id.partition("_")
+        u = _to_int(unit_str, 1) or 1
+
+        if prefix == "ovpns" and 1 <= u <= 2:
+            cmd = (
+                f"echo '===PREBUILT==='; cat /tmp/etc/openvpn/server{u}/client.ovpn 2>/dev/null || true; "
+                "echo '===META==='; "
+                f"echo \"proto=$(nvram get vpn_server{u}_proto 2>/dev/null)\"; "
+                f"echo \"port=$(nvram get vpn_server{u}_port 2>/dev/null)\"; "
+                f"echo \"cipher=$(nvram get vpn_server{u}_cipher 2>/dev/null)\"; "
+                f"echo \"ncp=$(nvram get vpn_server{u}_ncp_ciphers 2>/dev/null)\"; "
+                f"echo \"digest=$(nvram get vpn_server{u}_digest 2>/dev/null)\"; "
+                f"echo \"hmac=$(nvram get vpn_server{u}_hmac 2>/dev/null)\"; "
+                f"echo \"userpass=$(nvram get vpn_server{u}_userpass_auth 2>/dev/null)\"; "
+                "echo \"ddns_en=$(nvram get ddns_enable_x 2>/dev/null)\"; "
+                "echo \"ddns_host=$(nvram get ddns_hostname_x 2>/dev/null)\"; "
+                "echo \"wan_ip=$(nvram get wan0_ipaddr 2>/dev/null)\"; "
+                "for part in ca client_crt client_key static; do "
+                "echo \"===CRT_${part}===\"; "
+                f"cat /jffs/openvpn/vpn_crt_server{u}_${{part}} 2>/dev/null || nvram get vpn_crt_server{u}_${{part}} 2>/dev/null || true; "
+                "done"
+            )
+            raw = await self._run_command(cmd, timeout=15)
+            secs: dict[str, list[str]] = {}
+            cur: str | None = None
+            for line in raw.splitlines():
+                if line.startswith("===") and line.endswith("==="):
+                    cur = line.strip("=")
+                    secs[cur] = []
+                elif cur is not None:
+                    secs[cur].append(line)
+
+            prebuilt = "\n".join(secs.get("PREBUILT", [])).strip()
+            if prebuilt and "<ca>" in prebuilt.lower():
+                return f"asus_openvpn_server{u}.ovpn", prebuilt + "\n", "ovpn"
+
+            meta_nv: dict[str, str] = {}
+            for line in secs.get("META", []):
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    meta_nv[k.strip()] = v.strip()
+
+            host = (
+                meta_nv.get("ddns_host")
+                if meta_nv.get("ddns_en") == "1" and meta_nv.get("ddns_host")
+                else (meta_nv.get("wan_ip") or fallback_wan_ip or self.config.router_host)
+            )
+            port = meta_nv.get("port") or "1194"
+            proto_raw = meta_nv.get("proto") or "udp"
+            proto = "tcp-client" if "tcp" in proto_raw else "udp"
+            ca = "\n".join(secs.get("CRT_ca", [])).strip()
+            cert = "\n".join(secs.get("CRT_client_crt", [])).strip()
+            key = "\n".join(secs.get("CRT_client_key", [])).strip()
+            static_key = "\n".join(secs.get("CRT_static", [])).strip()
+            if not ca:
+                raise RuntimeError(
+                    f"Geen OpenVPN Server {u} certificaten gevonden op router. Zet de server eerst één keer aan in de router."
+                )
+
+            lines = [
+                "client",
+                "dev tun",
+                f"proto {proto}",
+                f"remote {host} {port}",
+                "resolv-retry infinite",
+                "nobind",
+                "persist-key",
+                "persist-tun",
+                "remote-cert-tls server",
+                f"cipher {meta_nv.get('cipher') or 'AES-128-CBC'}",
+            ]
+            if meta_nv.get("ncp"):
+                lines.append(f"data-ciphers {meta_nv['ncp']}")
+            if meta_nv.get("digest"):
+                lines.append(f"auth {meta_nv['digest']}")
+            if meta_nv.get("userpass") == "1":
+                lines.append("auth-user-pass")
+            lines.extend(["<ca>", ca, "</ca>"])
+            if cert and key:
+                lines.extend(["<cert>", cert, "</cert>", "<key>", key, "</key>"])
+            if static_key:
+                hmac = meta_nv.get("hmac") or "1"
+                if hmac == "3":
+                    lines.extend(["<tls-crypt>", static_key, "</tls-crypt>"])
+                elif hmac in {"0", "1"}:
+                    lines.append(f"key-direction {'1' if hmac == '0' else '0'}")
+                    lines.extend(["<tls-auth>", static_key, "</tls-auth>"])
+            return f"asus_openvpn_server{u}.ovpn", "\n".join(lines) + "\n", "ovpn"
+
+        if prefix == "wgs":
+            cmd = (
+                "for k in wgs_port wgs_dns wgs_pub wgs_c1_priv wgs_c1_addr wgs_c1_psk wgs_c1_aips ddns_enable_x ddns_hostname_x wan0_ipaddr; do "
+                "echo \"$k=$(nvram get $k 2>/dev/null)\"; done"
+            )
+            raw = await self._run_command(cmd, timeout=10)
+            kv: dict[str, str] = {}
+            for line in raw.splitlines():
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    kv[k.strip()] = v.strip()
+            if not kv.get("wgs_pub") or not kv.get("wgs_c1_priv"):
+                raise RuntimeError("WireGuard Server (of eerste client) heeft nog geen sleutels gegenereerd.")
+            host = (
+                kv.get("ddns_hostname_x")
+                if kv.get("ddns_enable_x") == "1" and kv.get("ddns_hostname_x")
+                else (kv.get("wan0_ipaddr") or fallback_wan_ip or self.config.router_host)
+            )
+            lines = [
+                "[Interface]",
+                f"PrivateKey = {kv['wgs_c1_priv']}",
+                f"Address = {kv.get('wgs_c1_addr') or '10.6.0.2/32'}",
+                f"DNS = {kv.get('wgs_dns') or '192.168.50.189'}",
+                "",
+                "[Peer]",
+                f"PublicKey = {kv['wgs_pub']}",
+            ]
+            if kv.get("wgs_c1_psk"):
+                lines.append(f"PresharedKey = {kv['wgs_c1_psk']}")
+            lines.extend([
+                f"AllowedIPs = {kv.get('wgs_c1_aips') or '0.0.0.0/0, ::/0'}",
+                f"Endpoint = {host}:{kv.get('wgs_port') or '51820'}",
+                "PersistentKeepalive = 25",
+            ])
+            return "asus_wireguard.conf", "\n".join(lines) + "\n", "conf"
+
+        raise ValueError("Alleen VPN Servers kunnen een client-configuratiebestand exporteren.")

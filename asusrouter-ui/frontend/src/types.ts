@@ -284,12 +284,48 @@ export interface VpnItem {
   kind: 'openvpn_client' | 'openvpn_server' | 'wireguard_client' | 'wireguard_server';
   name: string;
   enabled: boolean;
+  configured: boolean;
+  supported: boolean;
   state: string;
   ip: string | null;
   remote: string | null;
+  protocol: string | null;
+  port: number | null;
+  username: string | null;
+  routing_mode: string | null;
+  subnet: string | null;
+  can_export_config: boolean;
+  server_users: string[];
   rx_mbps: number;
   tx_mbps: number;
   description: string | null;
+}
+
+export interface VpnConfigUpsertPayload {
+  id?: string | null;
+  kind: 'openvpn_client' | 'openvpn_server' | 'wireguard_client' | 'wireguard_server';
+  unit?: number | null;
+  enabled: boolean;
+  description: string;
+  remote: string;
+  port?: number | null;
+  protocol: string;
+  username: string;
+  password: string;
+  routing_mode: string;
+  subnet: string;
+  netmask: string;
+  client_to_client: boolean;
+  push_lan: boolean;
+  push_dns: boolean;
+  raw_config: string;
+}
+
+export interface VpnExportResponse {
+  id: string;
+  filename: string;
+  content: string;
+  format: 'ovpn' | 'conf';
 }
 
 type intOrNum = number;

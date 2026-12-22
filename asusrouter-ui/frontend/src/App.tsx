@@ -553,6 +553,13 @@ export default function App() {
                 onToggleVpn={(id, enabled) =>
                   runAction(`vpn-${id}`, () => api.setVpn(id, enabled))
                 }
+                onSaveVpn={(payload) =>
+                  runAction('vpn-save', () => api.saveVpn(payload))
+                }
+                onDeleteVpn={(id) =>
+                  runAction(`vpn-del-${id}`, () => api.deleteVpn(id))
+                }
+                onExportVpn={(id) => api.exportVpn(id)}
               />
             )}
             {tab === 'system' && (

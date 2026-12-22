@@ -32,6 +32,8 @@ from .models import (
     SystemConfigUpdateRequest,
     VlanIptvUpdateRequest,
     VpnActionRequest,
+    VpnConfigUpsertRequest,
+    VpnExportResponse,
     WifiScanResponse,
     WlanActionRequest,
     WlanEditRequest,
@@ -221,6 +223,30 @@ async def action_wlan_edit(payload: WlanEditRequest) -> ActionResponse:
 async def action_vpn(payload: VpnActionRequest) -> ActionResponse:
     try:
         return await router_service.set_vpn(payload.id, payload.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/vpn/save", response_model=ActionResponse)
+async def save_vpn(payload: VpnConfigUpsertRequest) -> ActionResponse:
+    try:
+        return await router_service.upsert_vpn(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/vpn/{vpn_id}", response_model=ActionResponse)
+async def delete_vpn(vpn_id: str) -> ActionResponse:
+    try:
+        return await router_service.delete_vpn(vpn_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/vpn/{vpn_id}/export", response_model=VpnExportResponse)
+async def export_vpn(vpn_id: str) -> VpnExportResponse:
+    try:
+        return await router_service.export_vpn(vpn_id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

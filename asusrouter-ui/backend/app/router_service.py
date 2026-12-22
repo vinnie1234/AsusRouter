@@ -51,6 +51,8 @@ from .models import (
     TelemetryPoint,
     TrafficOverview,
     VlanIptvUpdateRequest,
+    VpnConfigUpsertRequest,
+    VpnExportResponse,
     VpnItem,
     WanInfo,
     WifiNeighborNetwork,
@@ -511,7 +513,13 @@ class RouterService:
             clients,
             bss_assoc_counts=ssh_extras.get("bss_assoc_counts"),
         )
-        vpns = self._extract_vpns(ovpn_c_data, ovpn_s_data, wg_c_data, wg_s_data)
+        vpns = self._extract_vpns(
+            ovpn_c_data,
+            ovpn_s_data,
+            wg_c_data,
+            wg_s_data,
+            vpn_meta=ssh_extras.get("vpn_meta"),
+        )
         mesh_nodes = self._extract_mesh(mesh_data, model, fw_ver, clients)
         ports = self._extract_ports(ports_data, ssh_extras.get("ssh_ports"))
         radios = self._build_radios(ssh_extras.get("radios"), wlans, clients, temp_2g, temp_5g)
@@ -948,8 +956,28 @@ class RouterService:
         s = str(val).strip()
         return s or None
 
-    def _extract_vpns(self, ovpn_c: Any, ovpn_s: Any, wg_c: Any, wg_s: Any) -> list[VpnItem]:
+    def _extract_vpns(
+        self,
+        ovpn_c: Any,
+        ovpn_s: Any,
+        wg_c: Any,
+        wg_s: Any,
+        vpn_meta: dict[str, dict] | None = None,
+    ) -> list[VpnItem]:
         items: list[VpnItem] = []
+        meta_map = vpn_meta or {}
+        inactive_states = {
+            "",
+            "0",
+            "false",
+            "disconnected",
+            "stopped",
+            "error",
+            "-999",
+            "-1",
+            "none",
+            "unknown",
+        }
         mapping = [
             (ovpn_c, "openvpn_client", "ovpnc", "OpenVPN Client"),
             (ovpn_s, "openvpn_server", "ovpns", "OpenVPN Server"),
@@ -961,19 +989,54 @@ class RouterService:
                 continue
             for unit, raw in data.items():
                 unit_int = _to_int(unit, 1) or 1
+                vid = f"{prefix}_{unit_int}"
+                m = meta_map.get(vid, {})
                 state_raw = _get(raw, "state", "status", default=False)
                 state_val = getattr(state_raw, "value", state_raw)
-                enabled = bool(state_val) and str(state_val).lower() not in {"0", "false", "disconnected", "stopped"}
+                state_str = str(state_val).strip()
+                state_low = state_str.lower()
+                is_neg = False
+                try:
+                    is_neg = int(state_low) < 0
+                except ValueError:
+                    pass
+                enabled = bool(state_val) and state_low not in inactive_states and not is_neg
+                supported = state_low != "-999" and bool(m.get("supported", True) if m else state_low != "-999")
+
+                raw_desc = str(_get(raw, "description", "name", default="")).strip()
+                default_name = f"{label} {unit_int}"
+                meta_desc = str(m.get("description") or "").strip()
+                display_name = meta_desc or (raw_desc if raw_desc and raw_desc != default_name else default_name)
+                remote_val = self._fmt_vpn_field(_get(raw, "remote", "server_address")) or m.get("remote")
+                ip_val = self._fmt_vpn_field(_get(raw, "ip", "local_ip", "address")) or m.get("ip")
+                is_server = kind in ("openvpn_server", "wireguard_server")
+                configured = bool(
+                    m.get("configured")
+                    or enabled
+                    or remote_val
+                    or (raw_desc and raw_desc != default_name)
+                    or state_low == "error"
+                )
                 items.append(
                     VpnItem(
-                        id=f"{prefix}_{unit_int}",
+                        id=vid,
                         unit=unit_int,
                         kind=kind,  # type: ignore[arg-type]
-                        name=str(_get(raw, "description", "name", default=f"{label} {unit_int}")),
+                        name=display_name,
                         enabled=enabled,
-                        state=str(state_val),
-                        ip=self._fmt_vpn_field(_get(raw, "ip", "local_ip", "address")),
-                        remote=self._fmt_vpn_field(_get(raw, "remote", "server_address")),
+                        configured=configured,
+                        supported=supported,
+                        state=state_str if state_low != "-999" else "unsupported",
+                        ip=ip_val,
+                        remote=remote_val,
+                        protocol=m.get("protocol"),
+                        port=m.get("port"),
+                        username=m.get("username"),
+                        routing_mode=m.get("routing_mode"),
+                        subnet=m.get("subnet"),
+                        can_export_config=bool(m.get("can_export_config") or (is_server and enabled)),
+                        server_users=list(m.get("server_users") or []),
+                        description=meta_desc or (raw_desc if raw_desc != display_name else None),
                     )
                 )
         return items
@@ -1730,6 +1793,73 @@ class RouterService:
         await router.async_set_state(state, id=unit)
         await self.refresh_once(force_heavy=True)
         return ActionResponse(ok=True, message=f"VPN {vpn_id} {'ingeschakeld' if enabled else 'uitgeschakeld'}")
+
+    async def upsert_vpn(self, req: VpnConfigUpsertRequest) -> ActionResponse:
+        if self.is_demo_mode:
+            vid = req.id or f"{ {'openvpn_client':'ovpnc','openvpn_server':'ovpns','wireguard_client':'wgc','wireguard_server':'wgs'}[req.kind] }_{req.unit or 1}"
+            existing = next((v for v in self.demo.vpns if v.id == vid), None)
+            if existing:
+                existing.enabled = req.enabled
+                existing.configured = True
+                existing.name = req.description or existing.name
+                existing.remote = f"{req.remote}:{req.port or 1194}" if req.remote else existing.remote
+                existing.routing_mode = req.routing_mode
+                existing.description = req.description or existing.description
+            else:
+                self.demo.vpns.append(
+                    VpnItem(
+                        id=vid,
+                        unit=req.unit or 2,
+                        kind=req.kind,
+                        name=req.description or f"{req.kind} {req.unit or 2}",
+                        enabled=req.enabled,
+                        configured=True,
+                        supported=True,
+                        state="connected" if req.enabled else "disconnected",
+                        remote=f"{req.remote}:{req.port or 1194}" if req.remote else None,
+                        protocol=req.protocol,
+                        port=req.port,
+                        routing_mode=req.routing_mode,
+                        can_export_config=req.kind in ("openvpn_server", "wireguard_server"),
+                    )
+                )
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"VPN {vid} opgeslagen (demo)")
+
+        vid = await self.ssh.upsert_vpn_config(req)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message=f"VPN-configuratie opgeslagen ({vid})")
+
+    async def delete_vpn(self, vpn_id: str) -> ActionResponse:
+        if self.is_demo_mode:
+            self.demo.vpns = [v for v in self.demo.vpns if v.id != vpn_id]
+            await self.refresh_once()
+            return ActionResponse(ok=True, message=f"VPN {vpn_id} verwijderd (demo)")
+
+        await self.ssh.delete_vpn_config(vpn_id)
+        await self.refresh_once(force_heavy=True)
+        return ActionResponse(ok=True, message=f"VPN {vpn_id} gereset en uitgeschakeld")
+
+    async def export_vpn(self, vpn_id: str) -> VpnExportResponse:
+        if self.is_demo_mode:
+            if vpn_id.startswith("wgs"):
+                return VpnExportResponse(
+                    id=vpn_id,
+                    filename="asus_wireguard_demo.conf",
+                    format="conf",
+                    content="[Interface]\nPrivateKey = DEMO_PRIVATE_KEY\nAddress = 10.6.0.2/32\nDNS = 192.168.50.189\n\n[Peer]\nPublicKey = DEMO_SERVER_PUB\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = example.asuscomm.com:51820\nPersistentKeepalive = 25\n",
+                )
+            return VpnExportResponse(
+                id=vpn_id,
+                filename=f"asus_{vpn_id}_demo.ovpn",
+                format="ovpn",
+                content="client\ndev tun\nproto udp\nremote example.asuscomm.com 1194\nresolv-retry infinite\nnobind\nauth-user-pass\n",
+            )
+
+        snap = self.latest_snapshot
+        wan_ip = snap.wan.ddns_host or (snap.wan.wan_ip if snap.wan.wan_ip not in ("—", "") else None) if snap else None
+        filename, content, fmt = await self.ssh.export_vpn_config(vpn_id, fallback_wan_ip=wan_ip)
+        return VpnExportResponse(id=vpn_id, filename=filename, content=content, format=fmt)  # type: ignore[arg-type]
 
     async def set_client_block(self, mac: str, blocked: bool) -> ActionResponse:
         if not MAC_REGEX.match(mac):

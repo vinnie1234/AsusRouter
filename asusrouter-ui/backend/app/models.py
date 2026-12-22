@@ -288,12 +288,48 @@ class VpnItem(BaseModel):
     kind: Literal["openvpn_client", "openvpn_server", "wireguard_client", "wireguard_server"]
     name: str
     enabled: bool = False
+    configured: bool = False
+    supported: bool = True
     state: str = "disconnected"
     ip: str | None = None
     remote: str | None = None
+    protocol: str | None = None
+    port: int | None = None
+    username: str | None = None
+    routing_mode: str | None = None
+    subnet: str | None = None
+    can_export_config: bool = False
+    server_users: list[str] = Field(default_factory=list)
     rx_mbps: float = 0.0
     tx_mbps: float = 0.0
     description: str | None = None
+
+
+class VpnConfigUpsertRequest(BaseModel):
+    id: str | None = None
+    kind: Literal["openvpn_client", "openvpn_server", "wireguard_client", "wireguard_server"]
+    unit: int | None = None
+    enabled: bool = True
+    description: str = ""
+    remote: str = ""
+    port: int | None = None
+    protocol: str = "udp"
+    username: str = ""
+    password: str = ""
+    routing_mode: str = "vpndirector"
+    subnet: str = "10.8.0.0"
+    netmask: str = "255.255.255.0"
+    client_to_client: bool = True
+    push_lan: bool = True
+    push_dns: bool = True
+    raw_config: str = ""
+
+
+class VpnExportResponse(BaseModel):
+    id: str
+    filename: str
+    content: str
+    format: Literal["ovpn", "conf"] = "ovpn"
 
 
 class MeshNode(BaseModel):
